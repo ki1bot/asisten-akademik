@@ -15,8 +15,9 @@ type ButtonVariant = "primary" | "secondary" | "outline" | "danger" | "ghost";
 
 type ButtonSize = "small" | "default" | "large";
 
-interface AppButtonProps extends Omit<PressableProps, "style"> {
+interface AppButtonProps extends Omit<PressableProps, "style" | "onPress"> {
   title: string;
+  onPress?: () => void | Promise<void>;
   variant?: ButtonVariant;
   size?: ButtonSize;
   loading?: boolean;
@@ -36,6 +37,7 @@ export function AppButton({
   rightIcon,
   fullWidth = false,
   disabled,
+  onPress,
   style,
   textStyle,
   ...props
@@ -55,6 +57,11 @@ export function AppButton({
         busy: loading,
       }}
       disabled={inactive}
+      onPress={() => {
+        if (!inactive) {
+          void onPress?.();
+        }
+      }}
       style={({ pressed }) => [
         styles.base,
         styles[`size_${size}`],

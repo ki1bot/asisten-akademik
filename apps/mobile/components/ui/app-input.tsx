@@ -1,4 +1,10 @@
-import { forwardRef, useState, type ForwardedRef, type ReactNode } from "react";
+import {
+  forwardRef,
+  useState,
+  type ComponentRef,
+  type ForwardedRef,
+  type ReactNode,
+} from "react";
 import {
   StyleSheet,
   Text,
@@ -19,6 +25,8 @@ interface AppInputProps extends TextInputProps {
   containerStyle?: StyleProp<ViewStyle>;
 }
 
+type AppInputRef = ComponentRef<typeof TextInput>;
+
 function InputComponent(
   {
     label,
@@ -35,7 +43,7 @@ function InputComponent(
     editable = true,
     ...props
   }: AppInputProps,
-  ref: ForwardedRef<TextInput>,
+  ref: ForwardedRef<AppInputRef>,
 ) {
   const [focused, setFocused] = useState(false);
 
@@ -95,7 +103,7 @@ function InputComponent(
   );
 }
 
-export const AppInput = forwardRef(InputComponent);
+export const AppInput = forwardRef<AppInputRef, AppInputProps>(InputComponent);
 
 const styles = StyleSheet.create({
   container: {

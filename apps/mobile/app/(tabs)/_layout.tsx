@@ -70,11 +70,11 @@ export default function TabLayout() {
         name="index"
         options={{
           title: "Ringkasan",
-          tabBarIcon: ({ color, size, focused }) => (
+          tabBarIcon: ({ size, focused }) => (
             <Ionicons
               name={focused ? "grid" : "grid-outline"}
               size={size}
-              color={color}
+              color={focused ? colors.primary : colors.textSoft}
             />
           ),
         }}
@@ -84,11 +84,11 @@ export default function TabLayout() {
         name="agenda"
         options={{
           title: "Agenda",
-          tabBarIcon: ({ color, size, focused }) => (
+          tabBarIcon: ({ size, focused }) => (
             <Ionicons
               name={focused ? "calendar" : "calendar-outline"}
               size={size}
-              color={color}
+              color={focused ? colors.primary : colors.textSoft}
             />
           ),
         }}
@@ -98,11 +98,11 @@ export default function TabLayout() {
         name="assignments"
         options={{
           title: "Tugas",
-          tabBarIcon: ({ color, size, focused }) => (
+          tabBarIcon: ({ size, focused }) => (
             <Ionicons
               name={focused ? "checkbox" : "checkbox-outline"}
               size={size}
-              color={color}
+              color={focused ? colors.primary : colors.textSoft}
             />
           ),
         }}
@@ -112,11 +112,11 @@ export default function TabLayout() {
         name="academics"
         options={{
           title: "Akademik",
-          tabBarIcon: ({ color, size, focused }) => (
+          tabBarIcon: ({ size, focused }) => (
             <Ionicons
               name={focused ? "school" : "school-outline"}
               size={size}
-              color={color}
+              color={focused ? colors.primary : colors.textSoft}
             />
           ),
         }}
@@ -126,11 +126,11 @@ export default function TabLayout() {
         name="profile"
         options={{
           title: "Akun",
-          tabBarIcon: ({ color, size, focused }) => (
+          tabBarIcon: ({ size, focused }) => (
             <Ionicons
               name={focused ? "person" : "person-outline"}
               size={size}
-              color={color}
+              color={focused ? colors.primary : colors.textSoft}
             />
           ),
         }}

@@ -5,13 +5,13 @@ import { Providers } from "@/components/providers";
 import { colors } from "@/constants/app-theme";
 
 export const unstable_settings = {
-  initialRouteName: "(tabs)",
+  anchor: "(tabs)",
 };
 
 export default function RootLayout() {
   return (
     <Providers>
-      <StatusBar style="dark" backgroundColor={colors.background} />
+      <StatusBar style="dark" />
 
       <Stack
         screenOptions={{

@@ -1,5 +1,5 @@
 import { createApiClient, getApiErrorMessage } from "@kampushub/api-client";
-import axios from "axios";
+import axios, { isAxiosError } from "axios";
 import { useAuthStore } from "@/stores/auth-store";
 
 export const apiBaseUrl =
@@ -37,7 +37,7 @@ export const api = createApiClient({
       return response.data.accessToken;
     } catch (error) {
       if (
-        axios.isAxiosError(error) &&
+        isAxiosError(error) &&
         [400, 401].includes(error.response?.status ?? 0)
       ) {
         return null;

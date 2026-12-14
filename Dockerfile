@@ -36,7 +36,7 @@ FROM base AS verify
 
 ENV CI=1
 
-CMD ["sh", "-c", "pnpm verify && pnpm --filter mobile exec expo export --platform web --output-dir dist-ci"]
+CMD ["sh", "-c", "pnpm verify && pnpm --filter mobile exec expo export --platform web --output-dir dist-ci && pnpm --filter mobile exec expo export --platform android --output-dir /tmp/kampushub-android-ci"]
 
 FROM base AS development
 
