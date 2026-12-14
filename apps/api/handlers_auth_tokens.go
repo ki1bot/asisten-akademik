@@ -24,6 +24,7 @@ func (a *App) refresh(c *gin.Context) {
 			http.StatusBadRequest,
 			"Refresh token wajib diisi",
 		)
+
 		return
 	}
 
@@ -38,6 +39,7 @@ func (a *App) refresh(c *gin.Context) {
 			http.StatusUnauthorized,
 			"Refresh token tidak valid atau kedaluwarsa",
 		)
+
 		return
 	}
 
@@ -46,7 +48,7 @@ func (a *App) refresh(c *gin.Context) {
 	if err := a.DB.
 		Preload("User").
 		Where(
-			"id = ? AND \"userId\" = ?",
+			`id = ? AND "userId" = ?`,
 			claims.SessionID,
 			claims.Subject,
 		).
@@ -57,6 +59,7 @@ func (a *App) refresh(c *gin.Context) {
 			http.StatusUnauthorized,
 			"Sesi tidak ditemukan atau sudah berakhir",
 		)
+
 		return
 	}
 
@@ -66,6 +69,7 @@ func (a *App) refresh(c *gin.Context) {
 			http.StatusUnauthorized,
 			"Sesi tidak ditemukan atau sudah berakhir",
 		)
+
 		return
 	}
 
@@ -73,19 +77,12 @@ func (a *App) refresh(c *gin.Context) {
 		session.RefreshTokenHash,
 		req.RefreshToken,
 	) {
-		_ = a.DB.
-			Where(
-				"\"userId\" = ?",
-				claims.Subject,
-			).
-			Delete(&Session{}).
-			Error
-
 		a.abort(
 			c,
 			http.StatusUnauthorized,
 			"Refresh token sudah tidak berlaku",
 		)
+
 		return
 	}
 
@@ -111,18 +108,23 @@ func (a *App) refresh(c *gin.Context) {
 		return
 	}
 
-	refreshHash, err := hashPassword(refreshToken)
+	refreshHash, err := hashPassword(
+		refreshToken,
+	)
 
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	if err := a.DB.
+	result := a.DB.
 		Model(&Session{}).
 		Where(
-			"id = ?",
+			`id = ? AND "userId" = ? AND "refreshTokenHash" = ? AND "expiresAt" > ?`,
 			session.ID,
+			session.UserID,
+			session.RefreshTokenHash,
+			time.Now(),
 		).
 		Updates(
 			map[string]any{
@@ -132,9 +134,20 @@ func (a *App) refresh(c *gin.Context) {
 				),
 				"lastUsedAt": time.Now(),
 			},
-		).
-		Error; err != nil {
-		a.fail(c, err)
+		)
+
+	if result.Error != nil {
+		a.fail(c, result.Error)
+		return
+	}
+
+	if result.RowsAffected != 1 {
+		a.abort(
+			c,
+			http.StatusUnauthorized,
+			"Refresh token sudah tidak berlaku",
+		)
+
 		return
 	}
 
@@ -195,7 +208,9 @@ func (a *App) createSessionAndTokens(
 		return "", "", err
 	}
 
-	refreshHash, err := hashPassword(refreshToken)
+	refreshHash, err := hashPassword(
+		refreshToken,
+	)
 
 	if err != nil {
 		return "", "", err

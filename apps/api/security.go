@@ -10,6 +10,7 @@ import (
 
 	"github.com/alexedwards/argon2id"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
 
 type AccessClaims struct {
@@ -27,11 +28,21 @@ type RefreshClaims struct {
 }
 
 func hashPassword(password string) (string, error) {
-	return argon2id.CreateHash(password, argon2id.DefaultParams)
+	return argon2id.CreateHash(
+		password,
+		argon2id.DefaultParams,
+	)
 }
 
-func verifyPassword(hash string, password string) bool {
-	match, err := argon2id.ComparePasswordAndHash(password, hash)
+func verifyPassword(
+	hash string,
+	password string,
+) bool {
+	match, err :=
+		argon2id.ComparePasswordAndHash(
+			password,
+			hash,
+		)
 
 	return err == nil && match
 }
@@ -49,16 +60,21 @@ func issueAccessToken(
 		SessionID: sessionID,
 		Type:      "access",
 		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   user.ID,
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(cfg.JWTAccessTTL)),
+			ID:       uuid.NewString(),
+			Subject:  user.ID,
+			IssuedAt: jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(
+				now.Add(cfg.JWTAccessTTL),
+			),
 		},
 	}
 
 	return jwt.NewWithClaims(
 		jwt.SigningMethodHS256,
 		claims,
-	).SignedString([]byte(cfg.JWTAccessSecret))
+	).SignedString(
+		[]byte(cfg.JWTAccessSecret),
+	)
 }
 
 func issueRefreshToken(
@@ -72,16 +88,21 @@ func issueRefreshToken(
 		SessionID: sessionID,
 		Type:      "refresh",
 		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   userID,
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(cfg.JWTRefreshTTL)),
+			ID:       uuid.NewString(),
+			Subject:  userID,
+			IssuedAt: jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(
+				now.Add(cfg.JWTRefreshTTL),
+			),
 		},
 	}
 
 	return jwt.NewWithClaims(
 		jwt.SigningMethodHS256,
 		claims,
-	).SignedString([]byte(cfg.JWTRefreshSecret))
+	).SignedString(
+		[]byte(cfg.JWTRefreshSecret),
+	)
 }
 
 func parseAccessToken(
@@ -95,15 +116,22 @@ func parseAccessToken(
 		claims,
 		func(token *jwt.Token) (any, error) {
 			if token.Method != jwt.SigningMethodHS256 {
-				return nil, errors.New("invalid signing method")
+				return nil,
+					errors.New(
+						"invalid signing method",
+					)
 			}
 
-			return []byte(cfg.JWTAccessSecret), nil
+			return []byte(
+				cfg.JWTAccessSecret,
+			), nil
 		},
 		jwt.WithExpirationRequired(),
-		jwt.WithValidMethods([]string{
-			jwt.SigningMethodHS256.Alg(),
-		}),
+		jwt.WithValidMethods(
+			[]string{
+				jwt.SigningMethodHS256.Alg(),
+			},
+		),
 	)
 
 	if err != nil ||
@@ -111,7 +139,8 @@ func parseAccessToken(
 		claims.Type != "access" ||
 		claims.Subject == "" ||
 		claims.SessionID == "" {
-		return nil, errors.New("invalid access token")
+		return nil,
+			errors.New("invalid access token")
 	}
 
 	return claims, nil
@@ -128,15 +157,22 @@ func parseRefreshToken(
 		claims,
 		func(token *jwt.Token) (any, error) {
 			if token.Method != jwt.SigningMethodHS256 {
-				return nil, errors.New("invalid signing method")
+				return nil,
+					errors.New(
+						"invalid signing method",
+					)
 			}
 
-			return []byte(cfg.JWTRefreshSecret), nil
+			return []byte(
+				cfg.JWTRefreshSecret,
+			), nil
 		},
 		jwt.WithExpirationRequired(),
-		jwt.WithValidMethods([]string{
-			jwt.SigningMethodHS256.Alg(),
-		}),
+		jwt.WithValidMethods(
+			[]string{
+				jwt.SigningMethodHS256.Alg(),
+			},
+		),
 	)
 
 	if err != nil ||
@@ -144,7 +180,8 @@ func parseRefreshToken(
 		claims.Type != "refresh" ||
 		claims.Subject == "" ||
 		claims.SessionID == "" {
-		return nil, errors.New("invalid refresh token")
+		return nil,
+			errors.New("invalid refresh token")
 	}
 
 	return claims, nil
@@ -170,7 +207,10 @@ func bearerToken(value string) string {
 	parts := strings.Fields(value)
 
 	if len(parts) != 2 ||
-		!strings.EqualFold(parts[0], "Bearer") {
+		!strings.EqualFold(
+			parts[0],
+			"Bearer",
+		) {
 		return ""
 	}
 

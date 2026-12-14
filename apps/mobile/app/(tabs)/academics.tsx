@@ -1,494 +1,572 @@
-import type {
-  AttendanceSummary,
-  Course,
-  GpaSummary,
-  Semester,
+import {
+  buildGradePayload,
+  calculateRequiredScore,
+  requiredScoreLabel,
+  type AttendanceSummary,
+  type Course,
+  type GpaSummary,
+  type Grade,
+  type GradeComponentDraft,
+  type GradeScaleItem,
+  type Semester,
 } from "@kampushub/contracts";
-import { Ionicons } from "@expo/vector-icons";
-import { useQuery } from "@tanstack/react-query";
-import { StyleSheet, Text, View } from "react-native";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Alert, StyleSheet, Text, View } from "react-native";
 import { Screen } from "@/components/screen";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { EmptyState } from "@/components/empty-state";
+import { AppButton } from "@/components/ui/app-button";
+import { AppInput } from "@/components/ui/app-input";
+import { AcademicQuickActions } from "@/components/academic-quick-actions";
 import { colors } from "@/constants/app-theme";
-import { api } from "@/lib/api";
+import { api, getRequestError } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 
+const newComponent = (): GradeComponentDraft => ({
+  name: "",
+  score: "",
+  weight: "",
+});
+
 export default function AcademicsScreen() {
-  const semestersQuery = useQuery({
+  const client = useQueryClient();
+
+  const [semesterId, setSemesterId] = useState("");
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<Grade | null>(null);
+  const [courseId, setCourseId] = useState("");
+  const [mode, setMode] = useState<"final" | "components">("final");
+  const [score, setScore] = useState("");
+  const [components, setComponents] = useState<GradeComponentDraft[]>([
+    newComponent(),
+  ]);
+
+  const [average, setAverage] = useState("80");
+  const [completedWeight, setCompletedWeight] = useState("60");
+  const [target, setTarget] = useState("85");
+
+  const semesters = useQuery({
     queryKey: ["mobile-semesters"],
-    queryFn: async () => {
-      const response = await api.get<Semester[]>("/semesters");
-      return response.data;
-    },
+    queryFn: async () => (await api.get<Semester[]>("/semesters")).data,
   });
 
-  const coursesQuery = useQuery({
+  const courses = useQuery({
     queryKey: ["mobile-courses"],
-    queryFn: async () => {
-      const response = await api.get<Course[]>("/courses");
-      return response.data;
-    },
+    queryFn: async () => (await api.get<Course[]>("/courses")).data,
   });
 
-  const attendanceQuery = useQuery({
+  const attendance = useQuery({
     queryKey: ["mobile-attendance-summary"],
-    queryFn: async () => {
-      const response = await api.get<AttendanceSummary>("/attendances/summary");
-
-      return response.data;
-    },
+    queryFn: async () =>
+      (await api.get<AttendanceSummary>("/attendances/summary")).data,
   });
 
-  const gpaQuery = useQuery({
-    queryKey: ["mobile-gpa"],
-    queryFn: async () => {
-      const response = await api.get<GpaSummary>("/grades/gpa");
-      return response.data;
-    },
+  const gpa = useQuery({
+    queryKey: ["mobile-gpa", semesterId],
+    queryFn: async () =>
+      (
+        await api.get<GpaSummary>("/grades/gpa", {
+          params: semesterId ? { semesterId } : {},
+        })
+      ).data,
   });
 
-  const activeSemester = semestersQuery.data?.find(
-    (semester) => semester.isActive,
+  const grades = useQuery({
+    queryKey: ["mobile-grades"],
+    queryFn: async () => (await api.get<Grade[]>("/grades")).data,
+  });
+
+  const scale = useQuery({
+    queryKey: ["mobile-grade-scale"],
+    queryFn: async () =>
+      (await api.get<GradeScaleItem[]>("/grades/scale")).data,
+  });
+
+  const queries = [semesters, courses, attendance, gpa, grades, scale];
+
+  const selected = semesters.data?.find((item) =>
+    semesterId ? item.id === semesterId : item.isActive,
   );
 
-  const activeCourses = activeSemester
-    ? (coursesQuery.data?.filter(
-        (course) => course.semesterId === activeSemester.id,
-      ) ?? [])
-    : (coursesQuery.data ?? []);
+  const selectedCourses = (courses.data ?? []).filter(
+    (item) => !selected || item.semesterId === selected.id,
+  );
 
-  const refreshing =
-    semestersQuery.isRefetching ||
-    coursesQuery.isRefetching ||
-    attendanceQuery.isRefetching ||
-    gpaQuery.isRefetching;
+  const gradedIds = new Set(grades.data?.map((item) => item.courseId) ?? []);
 
-  const refresh = () => {
-    void Promise.all([
-      semestersQuery.refetch(),
-      coursesQuery.refetch(),
-      attendanceQuery.refetch(),
-      gpaQuery.refetch(),
-    ]);
-  };
+  const available = (courses.data ?? []).filter(
+    (item) => !gradedIds.has(item.id),
+  );
+
+  const visibleGrades = (grades.data ?? []).filter(
+    (item) => !semesterId || item.course?.semesterId === semesterId,
+  );
+
+  function refreshGrades() {
+    ["mobile-grades", "mobile-gpa", "mobile-dashboard"].forEach((key) => {
+      void client.invalidateQueries({
+        queryKey: [key],
+      });
+    });
+  }
+
+  function openEditor(grade: Grade | null) {
+    setEditing(grade);
+
+    setCourseId(grade?.courseId ?? available[0]?.id ?? "");
+
+    setMode(grade?.components?.length ? "components" : "final");
+
+    setScore(grade?.finalScore?.toString() ?? "");
+
+    setComponents(
+      grade?.components?.length
+        ? grade.components.map((item) => ({
+            name: item.name,
+            score: String(item.score),
+            weight: String(item.weight),
+          }))
+        : [newComponent()],
+    );
+
+    setOpen(true);
+  }
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!courseId) {
+        throw new Error("Pilih mata kuliah");
+      }
+
+      const payload = buildGradePayload(mode, score, components);
+
+      if (editing) {
+        return api.patch(`/grades/${editing.id}`, payload);
+      }
+
+      return api.post("/grades", {
+        courseId,
+        ...payload,
+      });
+    },
+
+    onSuccess: () => {
+      refreshGrades();
+      setOpen(false);
+      Alert.alert("Berhasil", "Nilai tersimpan");
+    },
+
+    onError: (error) => {
+      Alert.alert("Gagal", getRequestError(error));
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: string) => api.delete(`/grades/${id}`),
+
+    onSuccess: refreshGrades,
+
+    onError: (error) => {
+      Alert.alert("Gagal", getRequestError(error));
+    },
+  });
+
+  function update(
+    index: number,
+    field: keyof GradeComponentDraft,
+    value: string,
+  ) {
+    setComponents((previous) =>
+      previous.map((item, i) =>
+        i === index ? { ...item, [field]: value } : item,
+      ),
+    );
+  }
 
   return (
-    <Screen refreshing={refreshing} onRefresh={refresh}>
-      <View style={styles.header}>
-        <Text style={styles.eyebrow}>PERFORMA AKADEMIK</Text>
-        <Text style={styles.title}>Semester dan nilai</Text>
-        <Text style={styles.description}>
-          Ringkasan SKS, IP, kehadiran, dan mata kuliah semester aktif.
+    <Screen
+      refreshing={queries.some((query) => query.isRefetching)}
+      onRefresh={() => {
+        queries.forEach((query) => {
+          void query.refetch();
+        });
+      }}
+      contentContainerStyle={styles.container}
+    >
+      <Text style={styles.title}>Semester dan nilai</Text>
+
+      <Text style={styles.muted}>Ringkasan akademik dan kalkulator IPK.</Text>
+
+      {queries.some((query) => query.isError) && (
+        <Text style={styles.muted}>
+          Sebagian data gagal dimuat. Tarik layar untuk mencoba lagi.
         </Text>
+      )}
+
+      <View style={styles.row}>
+        <AppButton
+          title="Semester aktif"
+          size="small"
+          variant={!semesterId ? "primary" : "outline"}
+          onPress={() => setSemesterId("")}
+        />
+
+        {semesters.data?.map((item) => (
+          <AppButton
+            key={item.id}
+            title={item.name}
+            size="small"
+            variant={semesterId === item.id ? "primary" : "outline"}
+            onPress={() => setSemesterId(item.id)}
+          />
+        ))}
       </View>
 
-      <Card style={styles.gpaCard}>
-        <View style={styles.gpaHeading}>
-          <View>
-            <Text style={styles.gpaLabel}>INDEKS PRESTASI</Text>
-            <Text style={styles.gpaSemester}>
-              {gpaQuery.data?.semesterName ?? "Belum ada semester aktif"}
-            </Text>
-          </View>
+      <Card style={styles.primary}>
+        <Text style={styles.white}>IP SEMESTER</Text>
 
-          <View style={styles.gpaIcon}>
-            <Ionicons name="school-outline" size={22} color={colors.white} />
-          </View>
-        </View>
-
-        <Text style={styles.gpaValue}>
-          {(gpaQuery.data?.gpa ?? 0).toFixed(2)}
+        <Text style={styles.number}>
+          {gpa.data ? gpa.data.gpa.toFixed(2) : "—"}
         </Text>
 
-        <View style={styles.gpaDetails}>
-          <View style={styles.gpaDetail}>
-            <Text style={styles.gpaDetailValue}>
-              {gpaQuery.data?.totalCredits ?? 0}
-            </Text>
-            <Text style={styles.gpaDetailLabel}>SKS dinilai</Text>
-          </View>
-
-          <View style={styles.gpaDetail}>
-            <Text style={styles.gpaDetailValue}>
-              {gpaQuery.data?.grades.length ?? 0}
-            </Text>
-            <Text style={styles.gpaDetailLabel}>Mata kuliah</Text>
-          </View>
-        </View>
+        <Text style={styles.white}>
+          {gpa.data?.semesterName ?? "Belum ada semester aktif"} ·{" "}
+          {gpa.data?.totalCredits ?? 0} SKS dinilai
+        </Text>
       </Card>
 
-      <View style={styles.metrics}>
-        <Card style={styles.metricCard}>
-          <View style={[styles.metricIcon, styles.presentIcon]}>
-            <Ionicons
-              name="checkmark-done-outline"
-              size={21}
-              color={colors.success}
-            />
-          </View>
+      <Card style={styles.group}>
+        <Text style={styles.heading}>IPK kumulatif</Text>
 
-          <Text style={styles.metricValue}>
-            {attendanceQuery.data?.percentage ?? 0}%
-          </Text>
+        <Text style={styles.value}>
+          {gpa.data ? gpa.data.cumulativeGpa.toFixed(2) : "—"}
+        </Text>
 
-          <Text style={styles.metricLabel}>Kehadiran</Text>
-        </Card>
+        <Text style={styles.muted}>
+          {gpa.data?.cumulativeCredits ?? 0} SKS dinilai · seluruh semester
+        </Text>
+      </Card>
 
-        <Card style={styles.metricCard}>
-          <View style={[styles.metricIcon, styles.absentIcon]}>
-            <Ionicons
-              name="close-circle-outline"
-              size={21}
-              color={colors.danger}
-            />
-          </View>
+      <Card style={styles.group}>
+        <Text style={styles.heading}>Presensi seluruh data</Text>
 
-          <Text style={styles.metricValue}>
-            {attendanceQuery.data?.absent ?? 0}
-          </Text>
+        <Text style={styles.value}>
+          {attendance.data ? `${attendance.data.percentage}%` : "—"}
+        </Text>
 
-          <Text style={styles.metricLabel}>Alpa</Text>
-        </Card>
+        <Text style={styles.muted}>
+          Hadir: {attendance.data?.present ?? 0} · Izin:{" "}
+          {attendance.data?.permitted ?? 0} · Sakit:{" "}
+          {attendance.data?.sick ?? 0} · Alpa: {attendance.data?.absent ?? 0}
+        </Text>
+      </Card>
 
-        <Card style={styles.metricCard}>
-          <View style={[styles.metricIcon, styles.permissionIcon]}>
-            <Ionicons
-              name="document-text-outline"
-              size={21}
-              color={colors.warning}
-            />
-          </View>
+      <AcademicQuickActions courses={selectedCourses} />
 
-          <Text style={styles.metricValue}>
-            {(attendanceQuery.data?.permitted ?? 0) +
-              (attendanceQuery.data?.sick ?? 0)}
-          </Text>
+      <Card style={styles.group}>
+        <Text style={styles.heading}>Semester</Text>
 
-          <Text style={styles.metricLabel}>Izin dan sakit</Text>
-        </Card>
+        {selected ? (
+          <>
+            <Text style={styles.label}>
+              {selected.name} · {selected.academicYear}
+            </Text>
 
-        <Card style={styles.metricCard}>
-          <View style={[styles.metricIcon, styles.courseIcon]}>
-            <Ionicons name="book-outline" size={21} color={colors.info} />
-          </View>
-
-          <Text style={styles.metricValue}>{activeCourses.length}</Text>
-
-          <Text style={styles.metricLabel}>Mata kuliah</Text>
-        </Card>
-      </View>
-
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Semester aktif</Text>
-
-        {activeSemester ? (
-          <Card style={styles.semesterCard}>
-            <View style={styles.semesterHeading}>
-              <View style={styles.flex}>
-                <Text style={styles.semesterName}>{activeSemester.name}</Text>
-
-                <Text style={styles.academicYear}>
-                  {activeSemester.academicYear}
-                </Text>
-              </View>
-
-              <Badge label="Aktif" tone="success" />
-            </View>
-
-            <View style={styles.semesterPeriod}>
-              <Ionicons
-                name="calendar-outline"
-                size={19}
-                color={colors.textMuted}
-              />
-
-              <Text style={styles.periodText}>
-                {formatDate(activeSemester.startDate)} hingga{" "}
-                {formatDate(activeSemester.endDate)}
-              </Text>
-            </View>
-          </Card>
+            <Text style={styles.muted}>
+              {formatDate(selected.startDate)} hingga{" "}
+              {formatDate(selected.endDate)}
+            </Text>
+          </>
         ) : (
-          <EmptyState
-            icon={
-              <Ionicons
-                name="calendar-outline"
-                size={25}
-                color={colors.success}
-              />
-            }
-            title="Belum ada semester aktif"
-            description="Buat atau aktifkan semester melalui website KampusHub."
-          />
+          <Text style={styles.muted}>Belum ada semester aktif.</Text>
         )}
-      </View>
 
-      <View style={styles.section}>
-        <View style={styles.sectionHeading}>
-          <View>
-            <Text style={styles.sectionTitle}>Mata kuliah</Text>
-            <Text style={styles.sectionDescription}>
-              {activeCourses.length} mata kuliah pada semester aktif
+        <Text style={styles.heading}>Mata kuliah</Text>
+
+        {selectedCourses.map((item) => (
+          <View key={item.id} style={styles.item}>
+            <Text style={styles.label}>{item.name}</Text>
+
+            <Text style={styles.muted}>
+              {item.code} · {item.credits} SKS ·{" "}
+              {item.lecturer ?? "Dosen belum ditentukan"} · {item.room ?? "—"}
             </Text>
           </View>
-        </View>
+        ))}
+      </Card>
 
-        {activeCourses.length ? (
-          <Card>
-            {activeCourses.map((course) => (
-              <View key={course.id} style={styles.courseItem}>
-                <View
-                  style={[
-                    styles.courseColor,
-                    {
-                      backgroundColor: course.color,
-                    },
-                  ]}
-                />
+      <Card style={styles.group}>
+        <Text style={styles.heading}>Simulasi target nilai</Text>
 
-                <View style={styles.flex}>
-                  <Text numberOfLines={1} style={styles.courseName}>
-                    {course.name}
-                  </Text>
+        <AppInput
+          label="Rata-rata berbobot komponen selesai"
+          keyboardType="decimal-pad"
+          value={average}
+          onChangeText={setAverage}
+        />
 
-                  <Text style={styles.courseDetails}>
-                    {course.code} · {course.credits} SKS
-                  </Text>
+        <AppInput
+          label="Total bobot selesai (%)"
+          keyboardType="decimal-pad"
+          value={completedWeight}
+          onChangeText={setCompletedWeight}
+        />
 
-                  <Text numberOfLines={1} style={styles.lecturer}>
-                    {course.lecturer || "Dosen belum ditentukan"}
-                  </Text>
-                </View>
+        <AppInput
+          label="Target nilai akhir"
+          keyboardType="decimal-pad"
+          value={target}
+          onChangeText={setTarget}
+        />
 
-                <Text style={styles.room}>{course.room || "—"}</Text>
-              </View>
-            ))}
-          </Card>
-        ) : (
-          <EmptyState
-            icon={
-              <Ionicons name="book-outline" size={25} color={colors.info} />
-            }
-            title="Belum ada mata kuliah"
-            description="Tambahkan mata kuliah melalui website KampusHub."
-          />
+        <Text style={styles.label}>
+          {requiredScoreLabel(
+            calculateRequiredScore(average, completedWeight, target),
+          )}
+        </Text>
+      </Card>
+
+      <Card style={styles.group}>
+        <Text style={styles.heading}>Skala nilai</Text>
+
+        <Text style={styles.muted}>
+          {scale.data
+            ?.map(
+              (item) =>
+                `${item.letter} ≥ ${item.minimum} (${item.weight.toFixed(2)})`,
+            )
+            .join(" · ")}
+        </Text>
+      </Card>
+
+      <Card style={styles.group}>
+        <Text style={styles.heading}>Daftar nilai</Text>
+
+        <AppButton
+          title="Tambah nilai"
+          disabled={!grades.isSuccess || !available.length || save.isPending}
+          onPress={() => openEditor(null)}
+        />
+
+        {grades.isSuccess && !visibleGrades.length && (
+          <Text style={styles.muted}>Belum ada nilai.</Text>
         )}
-      </View>
+
+        {visibleGrades.map((item) => (
+          <View key={item.id} style={styles.item}>
+            <Text style={styles.label}>
+              {item.course?.name ?? item.courseId}
+            </Text>
+
+            <Text style={styles.muted}>
+              Nilai: {item.finalScore?.toFixed(2) ?? "—"} · {item.letter ?? "—"}{" "}
+              · Bobot: {item.weight?.toFixed(2) ?? "—"}
+            </Text>
+
+            <View style={styles.row}>
+              <AppButton
+                title="Edit"
+                size="small"
+                variant="outline"
+                disabled={save.isPending}
+                onPress={() => openEditor(item)}
+              />
+
+              <AppButton
+                title="Hapus"
+                size="small"
+                variant="danger"
+                disabled={remove.isPending}
+                onPress={() =>
+                  Alert.alert("Hapus nilai?", "Data nilai akan dihapus.", [
+                    {
+                      text: "Batal",
+                      style: "cancel",
+                    },
+                    {
+                      text: "Hapus",
+                      style: "destructive",
+                      onPress: () => remove.mutate(item.id),
+                    },
+                  ])
+                }
+              />
+            </View>
+          </View>
+        ))}
+      </Card>
+
+      {open && (
+        <Card style={styles.group}>
+          <Text style={styles.heading}>
+            {editing ? "Edit nilai" : "Tambah nilai"}
+          </Text>
+
+          {editing ? (
+            <Text style={styles.label}>
+              {editing.course?.name ?? editing.courseId}
+            </Text>
+          ) : (
+            <View style={styles.row}>
+              {available.map((item) => (
+                <AppButton
+                  key={item.id}
+                  title={item.name}
+                  size="small"
+                  variant={courseId === item.id ? "primary" : "outline"}
+                  onPress={() => setCourseId(item.id)}
+                />
+              ))}
+            </View>
+          )}
+
+          <View style={styles.row}>
+            <AppButton
+              title="Nilai akhir"
+              size="small"
+              variant={mode === "final" ? "primary" : "outline"}
+              disabled={!!editing?.components?.length}
+              onPress={() => setMode("final")}
+            />
+
+            <AppButton
+              title="Komponen"
+              size="small"
+              variant={mode === "components" ? "primary" : "outline"}
+              onPress={() => setMode("components")}
+            />
+          </View>
+
+          {mode === "final" ? (
+            <AppInput
+              label="Nilai akhir (0–100)"
+              value={score}
+              keyboardType="decimal-pad"
+              onChangeText={setScore}
+            />
+          ) : (
+            <View style={styles.group}>
+              {components.map((item, index) => (
+                <View key={index} style={styles.item}>
+                  <AppInput
+                    label="Nama komponen"
+                    value={item.name}
+                    onChangeText={(value) => update(index, "name", value)}
+                  />
+
+                  <AppInput
+                    label="Nilai"
+                    value={item.score}
+                    keyboardType="decimal-pad"
+                    onChangeText={(value) => update(index, "score", value)}
+                  />
+
+                  <AppInput
+                    label="Bobot (%)"
+                    value={item.weight}
+                    keyboardType="decimal-pad"
+                    onChangeText={(value) => update(index, "weight", value)}
+                  />
+
+                  <AppButton
+                    title="Hapus komponen"
+                    variant="ghost"
+                    disabled={components.length === 1}
+                    onPress={() =>
+                      setComponents((previous) =>
+                        previous.filter((_, i) => i !== index),
+                      )
+                    }
+                  />
+                </View>
+              ))}
+
+              <AppButton
+                title="Tambah komponen"
+                variant="outline"
+                disabled={components.length >= 30}
+                onPress={() =>
+                  setComponents((previous) => [...previous, newComponent()])
+                }
+              />
+
+              <Text style={styles.muted}>Total bobot harus tepat 100%.</Text>
+            </View>
+          )}
+
+          <AppButton
+            title="Simpan nilai"
+            loading={save.isPending}
+            onPress={() => save.mutate()}
+          />
+
+          <AppButton
+            title="Batal"
+            variant="ghost"
+            disabled={save.isPending}
+            onPress={() => setOpen(false)}
+          />
+        </Card>
+      )}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: {
-    flex: 1,
+  container: {
+    gap: 14,
   },
-  header: {
-    marginTop: 3,
-  },
-  eyebrow: {
-    color: colors.success,
-    fontSize: 11,
-    fontWeight: "900",
-    letterSpacing: 1.6,
-  },
-  title: {
-    marginTop: 7,
-    color: colors.text,
-    fontSize: 29,
-    fontWeight: "900",
-    letterSpacing: -1,
-  },
-  description: {
-    marginTop: 9,
-    color: colors.textMuted,
-    fontSize: 14,
-    lineHeight: 22,
-  },
-  gpaCard: {
-    marginTop: 24,
-    borderColor: colors.primary,
-    backgroundColor: colors.primary,
-  },
-  gpaHeading: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  gpaLabel: {
-    color: "#A8C5BA",
-    fontSize: 10,
-    fontWeight: "900",
-    letterSpacing: 1.4,
-  },
-  gpaSemester: {
-    marginTop: 5,
-    color: colors.white,
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  gpaIcon: {
-    width: 42,
-    height: 42,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 15,
-    backgroundColor: "rgba(255,255,255,0.1)",
-  },
-  gpaValue: {
-    marginTop: 24,
-    color: colors.white,
-    fontSize: 56,
-    fontWeight: "900",
-    letterSpacing: -3,
-  },
-  gpaDetails: {
-    flexDirection: "row",
-    gap: 10,
-    marginTop: 22,
-  },
-  gpaDetail: {
-    flex: 1,
-    padding: 13,
-    borderRadius: 14,
-    backgroundColor: "rgba(255,255,255,0.08)",
-  },
-  gpaDetailValue: {
-    color: colors.white,
-    fontSize: 20,
-    fontWeight: "900",
-  },
-  gpaDetailLabel: {
-    marginTop: 3,
-    color: "#A8C5BA",
-    fontSize: 10,
-    fontWeight: "700",
-  },
-  metrics: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 10,
-    marginTop: 14,
-  },
-  metricCard: {
-    width: "48.5%",
-    minHeight: 132,
-  },
-  metricIcon: {
-    width: 38,
-    height: 38,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 14,
-  },
-  presentIcon: {
-    backgroundColor: colors.successMuted,
-  },
-  absentIcon: {
-    backgroundColor: colors.dangerMuted,
-  },
-  permissionIcon: {
-    backgroundColor: colors.warningMuted,
-  },
-  courseIcon: {
-    backgroundColor: colors.infoMuted,
-  },
-  metricValue: {
-    marginTop: 14,
-    color: colors.text,
-    fontSize: 27,
-    fontWeight: "900",
-  },
-  metricLabel: {
-    marginTop: 3,
-    color: colors.textMuted,
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  section: {
-    marginTop: 28,
-  },
-  sectionHeading: {
-    marginBottom: 13,
-  },
-  sectionTitle: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: "900",
-  },
-  sectionDescription: {
-    marginTop: 3,
-    color: colors.textMuted,
-    fontSize: 12,
-  },
-  semesterCard: {
-    marginTop: 13,
-  },
-  semesterHeading: {
-    flexDirection: "row",
-    alignItems: "flex-start",
+  group: {
     gap: 12,
   },
-  semesterName: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: "900",
-  },
-  academicYear: {
-    marginTop: 4,
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  semesterPeriod: {
+  row: {
     flexDirection: "row",
-    alignItems: "center",
+    flexWrap: "wrap",
     gap: 8,
-    marginTop: 18,
-    padding: 13,
-    borderRadius: 14,
-    backgroundColor: colors.surfaceMuted,
   },
-  periodText: {
-    flex: 1,
-    color: colors.textMuted,
-    fontSize: 12,
-    lineHeight: 18,
-    fontWeight: "600",
-  },
-  courseItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 11,
-    paddingVertical: 13,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  courseColor: {
-    width: 5,
-    height: 48,
-    borderRadius: 999,
-  },
-  courseName: {
-    color: colors.text,
-    fontSize: 14,
+  title: {
+    fontSize: 29,
     fontWeight: "900",
+    color: colors.text,
   },
-  courseDetails: {
-    marginTop: 3,
+  heading: {
+    fontSize: 19,
+    fontWeight: "900",
+    color: colors.text,
+  },
+  label: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: colors.text,
+  },
+  muted: {
+    fontSize: 13,
+    lineHeight: 20,
     color: colors.textMuted,
-    fontSize: 11,
+  },
+  primary: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+    gap: 12,
+  },
+  white: {
+    color: colors.white,
     fontWeight: "700",
   },
-  lecturer: {
-    marginTop: 4,
-    color: colors.textSoft,
-    fontSize: 11,
+  number: {
+    color: colors.white,
+    fontSize: 48,
+    fontWeight: "900",
   },
-  room: {
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: "800",
+  value: {
+    color: colors.primary,
+    fontSize: 40,
+    fontWeight: "900",
+  },
+  item: {
+    gap: 8,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
 });

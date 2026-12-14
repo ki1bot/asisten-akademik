@@ -1,6 +1,6 @@
 "use client";
 
-import { createApiClient } from "@kampushub/api-client";
+import { createApiClient, getApiErrorMessage } from "@kampushub/api-client";
 import axios from "axios";
 import { useAuthStore } from "@/stores/auth-store";
 
@@ -10,7 +10,9 @@ const baseURL =
 
 export const api = createApiClient({
   baseURL,
+
   getAccessToken: () => useAuthStore.getState().accessToken,
+
   refreshAccessToken: async () => {
     const refreshToken = useAuthStore.getState().refreshToken;
 
@@ -26,16 +28,27 @@ export const api = createApiClient({
         refreshToken,
       });
 
+      if (useAuthStore.getState().refreshToken !== refreshToken) {
+        return null;
+      }
+
       useAuthStore
         .getState()
         .setTokens(response.data.accessToken, response.data.refreshToken);
 
       return response.data.accessToken;
-    } catch {
-      useAuthStore.getState().clearSession();
-      return null;
+    } catch (error) {
+      if (
+        axios.isAxiosError(error) &&
+        [400, 401].includes(error.response?.status ?? 0)
+      ) {
+        return null;
+      }
+
+      throw error;
     }
   },
+
   onUnauthorized: () => {
     useAuthStore.getState().clearSession();
 
@@ -46,21 +59,5 @@ export const api = createApiClient({
 });
 
 export function getRequestError(error: unknown): string {
-  if (!axios.isAxiosError(error)) {
-    return error instanceof Error
-      ? error.message
-      : "Terjadi kesalahan yang tidak diketahui";
-  }
-
-  const payload = error.response?.data as
-    | {
-        message?: string | string[];
-      }
-    | undefined;
-
-  if (Array.isArray(payload?.message)) {
-    return payload.message.join(", ");
-  }
-
-  return payload?.message ?? "Permintaan gagal diproses";
+  return getApiErrorMessage(error);
 }

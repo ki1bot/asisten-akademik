@@ -9,9 +9,7 @@ export const apiBaseUrl =
 export const api = createApiClient({
   baseURL: apiBaseUrl,
 
-  getAccessToken: () => {
-    return useAuthStore.getState().accessToken;
-  },
+  getAccessToken: () => useAuthStore.getState().accessToken,
 
   refreshAccessToken: async () => {
     const refreshToken = useAuthStore.getState().refreshToken;
@@ -28,14 +26,24 @@ export const api = createApiClient({
         refreshToken,
       });
 
+      if (useAuthStore.getState().refreshToken !== refreshToken) {
+        return null;
+      }
+
       await useAuthStore
         .getState()
         .setTokens(response.data.accessToken, response.data.refreshToken);
 
       return response.data.accessToken;
-    } catch {
-      await useAuthStore.getState().clearSession();
-      return null;
+    } catch (error) {
+      if (
+        axios.isAxiosError(error) &&
+        [400, 401].includes(error.response?.status ?? 0)
+      ) {
+        return null;
+      }
+
+      throw error;
     }
   },
 

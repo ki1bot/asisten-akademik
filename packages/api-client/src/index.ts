@@ -1,7 +1,7 @@
 import axios, {
-  AxiosError,
-  AxiosInstance,
-  InternalAxiosRequestConfig,
+  type AxiosError,
+  type AxiosInstance,
+  type InternalAxiosRequestConfig,
 } from "axios";
 
 export interface ApiClientOptions {
@@ -13,6 +13,22 @@ export interface ApiClientOptions {
 
 interface RetryableRequest extends InternalAxiosRequestConfig {
   _retry?: boolean;
+  _sentToken?: string | null;
+}
+
+const publicAuthPaths = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/refresh",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+  "/auth/verify-email",
+]);
+
+function isPublicAuthRequest(url?: string): boolean {
+  const path = (url ?? "").split("?")[0].replace(/\/$/, "");
+
+  return publicAuthPaths.has(path.startsWith("/") ? path : `/${path}`);
 }
 
 export function createApiClient(options: ApiClientOptions): AxiosInstance {
@@ -24,37 +40,124 @@ export function createApiClient(options: ApiClientOptions): AxiosInstance {
     },
   });
 
-  client.interceptors.request.use(async (config) => {
-    const token = await options.getAccessToken();
+  let pending: {
+    from: string;
+    promise: Promise<string | null>;
+  } | null = null;
 
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+  let lastRefresh: {
+    from: string;
+    to: string;
+  } | null = null;
+
+  function refreshOnce(from: string): Promise<string | null> {
+    if (pending?.from === from) {
+      return pending.promise;
     }
 
-    return config;
+    const promise = Promise.resolve()
+      .then(async () => {
+        if ((await options.getAccessToken()) !== from) {
+          return null;
+        }
+
+        const token = (await options.refreshAccessToken?.()) ?? null;
+
+        if (token && (await options.getAccessToken()) === token) {
+          lastRefresh = {
+            from,
+            to: token,
+          };
+
+          return token;
+        }
+
+        if ((await options.getAccessToken()) === from) {
+          await options.onUnauthorized?.();
+        }
+
+        return null;
+      })
+      .finally(() => {
+        if (pending?.promise === promise) {
+          pending = null;
+        }
+      });
+
+    pending = {
+      from,
+      promise,
+    };
+
+    return promise;
+  }
+
+  client.interceptors.request.use(async (config) => {
+    const request = config as RetryableRequest;
+
+    if (isPublicAuthRequest(request.url)) {
+      request.headers.delete("Authorization");
+      request._sentToken = null;
+
+      return request;
+    }
+
+    const token = await options.getAccessToken();
+
+    if (request._retry && request._sentToken !== token) {
+      throw new Error("Sesi pengguna telah berubah");
+    }
+
+    request._sentToken = token;
+
+    if (token) {
+      request.headers.set("Authorization", `Bearer ${token}`);
+    } else {
+      request.headers.delete("Authorization");
+    }
+
+    return request;
   });
 
   client.interceptors.response.use(
     (response) => response,
+
     async (error: AxiosError) => {
       const request = error.config as RetryableRequest | undefined;
 
-      if (error.response?.status !== 401 || !request || request._retry) {
+      if (
+        error.response?.status !== 401 ||
+        !request ||
+        request._retry ||
+        isPublicAuthRequest(request.url) ||
+        !request._sentToken
+      ) {
         return Promise.reject(error);
       }
+
+      const from = request._sentToken;
 
       request._retry = true;
 
-      const token = options.refreshAccessToken
-        ? await options.refreshAccessToken()
-        : null;
+      const current = await options.getAccessToken();
 
-      if (!token) {
-        await options.onUnauthorized?.();
+      let token: string | null = null;
+
+      if (pending?.from === from) {
+        token = await pending.promise;
+      } else if (current === from) {
+        token = await refreshOnce(from);
+      } else if (lastRefresh?.from === from && lastRefresh.to === current) {
+        token = current;
+      }
+
+      if (!token || (await options.getAccessToken()) !== token) {
         return Promise.reject(error);
       }
 
-      request.headers.Authorization = `Bearer ${token}`;
+      request._sentToken = token;
+
+      request.headers.set("Authorization", `Bearer ${token}`);
 
       return client(request);
     },
