@@ -1,13 +1,18 @@
 import type {
   Assignment,
   DashboardSummary,
+  Course,
   Exam,
   Schedule,
 } from "@kampushub/contracts";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { AcademicQuickActions } from "@/components/academic-quick-actions";
+import { AcademicSetup } from "@/components/academic-setup";
+import { AppButton } from "@/components/ui/app-button";
 import { Screen } from "@/components/screen";
+import { LoadingScreen } from "@/components/loading-screen";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { colors } from "@/constants/app-theme";
@@ -105,6 +110,9 @@ function ExamItem({ exam }: { exam: Exam }) {
 
 export default function DashboardScreen() {
   const user = useAuthStore((state) => state.user);
+  const { width, fontScale } = useWindowDimensions();
+
+  const wideMetrics = width >= 768 && fontScale <= 1.25;
 
   const query = useQuery({
     queryKey: ["mobile-dashboard"],
@@ -116,19 +124,63 @@ export default function DashboardScreen() {
   });
 
   const data = query.data;
+  const activeSemesterId = data?.activeSemester?.id;
+
+  const coursesQuery = useQuery({
+    queryKey: ["mobile-courses", activeSemesterId],
+    enabled: !!activeSemesterId,
+    queryFn: async () =>
+      (
+        await api.get<Course[]>("/courses", {
+          params: {
+            semesterId: activeSemesterId,
+          },
+        })
+      ).data,
+  });
+
   const displayName = user?.profile?.name ?? "Mahasiswa";
   const firstName = displayName.split(" ")[0];
 
+  if (query.isPending) {
+    return <LoadingScreen message="Memuat ringkasan akademik" />;
+  }
+
+  if (!data) {
+    return (
+      <Screen>
+        <Card style={styles.retryCard}>
+          <Text style={styles.sectionTitle}>Dashboard gagal dimuat</Text>
+
+          <Text style={styles.sectionSubtitle}>Periksa koneksi ke server.</Text>
+
+          <AppButton
+            title="Coba lagi"
+            loading={query.isFetching}
+            onPress={() => {
+              void query.refetch();
+            }}
+          />
+        </Card>
+      </Screen>
+    );
+  }
+
   return (
     <Screen
-      refreshing={query.isRefetching}
+      refreshing={query.isRefetching || coursesQuery.isRefetching}
       onRefresh={() => {
         void query.refetch();
+
+        if (activeSemesterId) {
+          void coursesQuery.refetch();
+        }
       }}
     >
       <View style={styles.header}>
         <View style={styles.headerText}>
           <Text style={styles.greeting}>{getGreeting()},</Text>
+
           <Text numberOfLines={1} style={styles.name}>
             {firstName}
           </Text>
@@ -143,81 +195,122 @@ export default function DashboardScreen() {
 
       <View style={styles.semesterRow}>
         <Text style={styles.semesterLabel}>
-          {data?.activeSemester?.name ?? "Belum ada semester aktif"}
+          {data.activeSemester?.name ?? "Belum ada semester aktif"}
         </Text>
 
-        {data?.activeSemester ? (
+        {data.activeSemester ? (
           <Badge label={data.activeSemester.academicYear} tone="success" />
         ) : null}
       </View>
 
-      <View style={styles.metrics}>
-        <Card style={styles.metricCard}>
-          <View style={[styles.metricIcon, styles.scheduleMetric]}>
-            <Ionicons name="time-outline" size={21} color={colors.success} />
-          </View>
+      {query.isError && (
+        <Card style={styles.section}>
+          <Text style={styles.listTitle}>Dashboard gagal dimuat.</Text>
 
-          <Text style={styles.metricValue}>
-            {data?.todaySchedules.length ?? 0}
-          </Text>
-
-          <Text style={styles.metricLabel}>Kelas hari ini</Text>
+          <AppButton
+            title="Coba lagi"
+            onPress={() => {
+              void query.refetch();
+            }}
+          />
         </Card>
+      )}
 
-        <Card style={styles.metricCard}>
-          <View style={[styles.metricIcon, styles.overdueMetric]}>
-            <Ionicons
-              name="alert-circle-outline"
-              size={21}
-              color={colors.danger}
-            />
-          </View>
+      <View style={[styles.metrics, wideMetrics && styles.metricsWide]}>
+        <View style={[styles.metricRow, wideMetrics && styles.metricRowWide]}>
+          <Card style={styles.metricCard}>
+            <View style={[styles.metricIcon, styles.scheduleMetric]}>
+              <Ionicons name="time-outline" size={21} color={colors.success} />
+            </View>
 
-          <Text style={styles.metricValue}>
-            {data?.overdueAssignments.length ?? 0}
-          </Text>
+            <Text style={styles.metricValue}>{data.todaySchedules.length}</Text>
 
-          <Text style={styles.metricLabel}>Terlambat</Text>
-        </Card>
+            <Text style={styles.metricLabel}>Kelas hari ini</Text>
+          </Card>
 
-        <Card style={styles.metricCard}>
-          <View style={[styles.metricIcon, styles.attendanceMetric]}>
-            <Ionicons
-              name="checkmark-circle-outline"
-              size={21}
-              color={colors.warning}
-            />
-          </View>
+          <Card style={styles.metricCard}>
+            <View style={[styles.metricIcon, styles.overdueMetric]}>
+              <Ionicons
+                name="alert-circle-outline"
+                size={21}
+                color={colors.danger}
+              />
+            </View>
 
-          <Text style={styles.metricValue}>
-            {data?.attendance.percentage ?? 0}%
-          </Text>
+            <Text style={styles.metricValue}>
+              {data.overdueAssignments.length}
+            </Text>
 
-          <Text style={styles.metricLabel}>Kehadiran</Text>
-        </Card>
+            <Text style={styles.metricLabel}>Terlambat</Text>
+          </Card>
+        </View>
 
-        <Card style={[styles.metricCard, styles.gpaCard]}>
-          <View style={[styles.metricIcon, styles.gpaMetric]}>
-            <Ionicons name="school-outline" size={21} color={colors.white} />
-          </View>
+        <View style={[styles.metricRow, wideMetrics && styles.metricRowWide]}>
+          <Card style={styles.metricCard}>
+            <View style={[styles.metricIcon, styles.attendanceMetric]}>
+              <Ionicons
+                name="checkmark-circle-outline"
+                size={21}
+                color={colors.warning}
+              />
+            </View>
 
-          <Text style={[styles.metricValue, styles.gpaValue]}>
-            {(data?.gpa.gpa ?? 0).toFixed(2)}
-          </Text>
+            <Text style={styles.metricValue}>
+              {data.attendance.percentage}%
+            </Text>
 
-          <Text style={[styles.metricLabel, styles.gpaLabel]}>IP</Text>
-        </Card>
+            <Text style={styles.metricLabel}>Kehadiran</Text>
+          </Card>
+
+          <Card style={[styles.metricCard, styles.gpaCard]}>
+            <View style={[styles.metricIcon, styles.gpaMetric]}>
+              <Ionicons name="school-outline" size={21} color={colors.white} />
+            </View>
+
+            <Text style={[styles.metricValue, styles.gpaValue]}>
+              {data.gpa.gpa.toFixed(2)}
+            </Text>
+
+            <Text style={[styles.metricLabel, styles.gpaLabel]}>IP</Text>
+          </Card>
+        </View>
       </View>
+
+      {query.isSuccess && (
+        <View style={styles.section}>
+          {!data.activeSemester ||
+          (coursesQuery.isSuccess && !coursesQuery.data.length) ? (
+            <AcademicSetup
+              key={activeSemesterId ?? "no-semester"}
+              activeSemester={data.activeSemester ?? null}
+            />
+          ) : coursesQuery.isSuccess ? (
+            <AcademicQuickActions courses={coursesQuery.data} />
+          ) : coursesQuery.isError ? (
+            <Card>
+              <Text style={styles.listTitle}>Mata kuliah gagal dimuat.</Text>
+
+              <AppButton
+                title="Coba lagi"
+                onPress={() => {
+                  void coursesQuery.refetch();
+                }}
+              />
+            </Card>
+          ) : null}
+        </View>
+      )}
 
       <Card style={styles.progressCard}>
         <View style={styles.sectionHeading}>
           <View>
             <Text style={styles.sectionTitle}>Produktivitas tugas</Text>
+
             <Text style={styles.sectionSubtitle}>Progres semester aktif</Text>
           </View>
 
           <Text style={styles.progressPercentage}>
-            {data?.productivity.completionPercentage ?? 0}%
+            {data.productivity.completionPercentage}%
           </Text>
         </View>
 
@@ -226,7 +319,7 @@ export default function DashboardScreen() {
             style={[
               styles.progressBar,
               {
-                width: `${data?.productivity.completionPercentage ?? 0}%`,
+                width: `${data.productivity.completionPercentage}%`,
               },
             ]}
           />
@@ -234,11 +327,11 @@ export default function DashboardScreen() {
 
         <View style={styles.progressDetails}>
           <Text style={styles.progressDetailText}>
-            {data?.productivity.completedAssignments ?? 0} selesai
+            {data.productivity.completedAssignments} selesai
           </Text>
 
           <Text style={styles.progressDetailText}>
-            {data?.productivity.totalAssignments ?? 0} total
+            {data.productivity.totalAssignments} total
           </Text>
         </View>
       </Card>
@@ -247,6 +340,7 @@ export default function DashboardScreen() {
         <View style={styles.sectionHeading}>
           <View>
             <Text style={styles.sectionTitle}>Jadwal hari ini</Text>
+
             <Text style={styles.sectionSubtitle}>
               Perkuliahan yang perlu diikuti
             </Text>
@@ -254,7 +348,7 @@ export default function DashboardScreen() {
         </View>
 
         <Card>
-          {data?.todaySchedules.length ? (
+          {data.todaySchedules.length ? (
             data.todaySchedules.map((schedule) => (
               <ScheduleItem key={schedule.id} schedule={schedule} />
             ))
@@ -270,6 +364,7 @@ export default function DashboardScreen() {
         <View style={styles.sectionHeading}>
           <View>
             <Text style={styles.sectionTitle}>Deadline terdekat</Text>
+
             <Text style={styles.sectionSubtitle}>
               Tugas yang perlu diprioritaskan
             </Text>
@@ -277,7 +372,7 @@ export default function DashboardScreen() {
         </View>
 
         <Card>
-          {data?.upcomingAssignments.length ? (
+          {data.upcomingAssignments.length ? (
             data.upcomingAssignments
               .slice(0, 4)
               .map((assignment) => (
@@ -295,6 +390,7 @@ export default function DashboardScreen() {
         <View style={styles.sectionHeading}>
           <View>
             <Text style={styles.sectionTitle}>Ujian mendatang</Text>
+
             <Text style={styles.sectionSubtitle}>
               Persiapkan materi lebih awal
             </Text>
@@ -302,7 +398,7 @@ export default function DashboardScreen() {
         </View>
 
         <Card>
-          {data?.upcomingExams.length ? (
+          {data.upcomingExams.length ? (
             data.upcomingExams
               .slice(0, 4)
               .map((exam) => <ExamItem key={exam.id} exam={exam} />)
@@ -314,7 +410,7 @@ export default function DashboardScreen() {
         </Card>
       </View>
 
-      {data?.overdueAssignments.length ? (
+      {data.overdueAssignments.length ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Perlu segera ditangani</Text>
 
@@ -325,6 +421,7 @@ export default function DashboardScreen() {
 
                 <View style={styles.listContent}>
                   <Text style={styles.listTitle}>{assignment.title}</Text>
+
                   <Text style={styles.listDescription}>
                     {assignmentStatusLabels[assignment.status]}
                   </Text>
@@ -346,6 +443,7 @@ const styles = StyleSheet.create({
   },
   headerText: {
     flex: 1,
+    minWidth: 0,
   },
   greeting: {
     color: colors.textMuted,
@@ -386,13 +484,28 @@ const styles = StyleSheet.create({
     fontWeight: "800",
   },
   metrics: {
-    flexDirection: "row",
-    flexWrap: "wrap",
     gap: 10,
     marginTop: 18,
   },
+  metricsWide: {
+    flexDirection: "row",
+    alignItems: "stretch",
+  },
+  metricRowWide: {
+    flex: 1,
+    minWidth: 0,
+  },
+  retryCard: {
+    gap: 12,
+  },
+  metricRow: {
+    flexDirection: "row",
+    gap: 10,
+    alignItems: "stretch",
+  },
   metricCard: {
-    width: "48.5%",
+    flex: 1,
+    minWidth: 0,
     minHeight: 142,
   },
   metricIcon: {
@@ -495,6 +608,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     flex: 1,
+    minWidth: 0,
   },
   listTitle: {
     color: colors.text,

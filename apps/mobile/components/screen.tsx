@@ -9,8 +9,25 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { colors } from "@/constants/app-theme";
+
+export function getTabBarLayout(
+  width: number,
+  bottomInset: number,
+  sideInset = 0,
+) {
+  const margin = width < 380 ? 10 : width < 768 ? 14 : 24;
+
+  return {
+    side: Math.max(margin + sideInset, (width - 720) / 2),
+    height: 72,
+    bottom: bottomInset + 8,
+  };
+}
 
 interface ScreenProps {
   children: ReactNode;
@@ -32,12 +49,22 @@ export function Screen({
   includeTabBarSpacing = true,
 }: ScreenProps) {
   const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+
+  const tabBar = getTabBarLayout(
+    width,
+    insets.bottom,
+    Math.max(insets.left, insets.right),
+  );
 
   const horizontalPadding =
     width < 360 ? 16 : width < 768 ? 20 : width < 1200 ? 28 : 36;
 
   const topPadding = width >= 768 ? 24 : 14;
-  const bottomPadding = includeTabBarSpacing ? 126 : 48;
+
+  const bottomPadding = includeTabBarSpacing
+    ? tabBar.height + tabBar.bottom + 20
+    : 48;
 
   const contentStyle: StyleProp<ViewStyle> = [
     styles.content,
@@ -51,12 +78,20 @@ export function Screen({
   ];
 
   return (
-    <SafeAreaView edges={["top", "left", "right"]} style={styles.safeArea}>
+    <SafeAreaView
+      edges={
+        includeTabBarSpacing
+          ? ["top", "left", "right"]
+          : ["top", "left", "right", "bottom"]
+      }
+      style={styles.safeArea}
+    >
       {scroll ? (
         <ScrollView
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          contentInsetAdjustmentBehavior="automatic"
+          contentInsetAdjustmentBehavior="never"
+          automaticallyAdjustContentInsets={false}
           contentContainerStyle={styles.scrollContainer}
           refreshControl={
             onRefresh ? (
@@ -98,6 +133,7 @@ const styles = StyleSheet.create({
   },
   content: {
     width: "100%",
+    minWidth: 0,
     alignSelf: "center",
     ...Platform.select({
       web: {

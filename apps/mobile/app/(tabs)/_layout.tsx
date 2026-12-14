@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Redirect, Tabs } from "expo-router";
 import { useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { getTabBarLayout } from "@/components/screen";
 import { LoadingScreen } from "@/components/loading-screen";
 import { colors, radii, shadows } from "@/constants/app-theme";
 import { useAuthStore } from "@/stores/auth-store";
@@ -9,6 +10,7 @@ import { useAuthStore } from "@/stores/auth-store";
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+
   const hydrated = useAuthStore((state) => state.hydrated);
   const accessToken = useAuthStore((state) => state.accessToken);
 
@@ -20,16 +22,18 @@ export default function TabLayout() {
     return <Redirect href="/login" />;
   }
 
-  const horizontalMargin = width < 380 ? 10 : width < 768 ? 14 : 24;
-  const tabBarWidth = Math.min(width - horizontalMargin * 2, 720);
-  const bottomOffset = Math.max(insets.bottom, 8);
-  const tabBarHeight = 66 + Math.max(insets.bottom, 4);
+  const tabBar = getTabBarLayout(
+    width,
+    insets.bottom,
+    Math.max(insets.left, insets.right),
+  );
 
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
         tabBarHideOnKeyboard: true,
+        tabBarLabelPosition: "below-icon",
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.textSoft,
         sceneStyle: {
@@ -51,12 +55,13 @@ export default function TabLayout() {
         },
         tabBarStyle: {
           position: "absolute",
-          left: (width - tabBarWidth) / 2,
-          bottom: bottomOffset,
-          width: tabBarWidth,
-          height: tabBarHeight,
+          start: tabBar.side,
+          end: tabBar.side,
+          bottom: tabBar.bottom,
+          height: tabBar.height,
           paddingTop: 5,
-          paddingBottom: Math.max(insets.bottom, 5),
+          paddingBottom: 5,
+          paddingHorizontal: 0,
           borderTopWidth: 0,
           borderWidth: 1,
           borderColor: colors.border,

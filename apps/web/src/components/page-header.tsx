@@ -14,7 +14,7 @@ export function PageHeader({
   action,
 }: PageHeaderProps) {
   return (
-    <header className="grid gap-5 border-b border-[#dce3dc] pb-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end sm:gap-8 sm:pb-8">
+    <header className="grid gap-5 border-b border-[#dce3dc] pb-6 sm:gap-8 sm:pb-8 xl:grid-cols-[minmax(0,1fr)_minmax(0,auto)] xl:items-end">
       <div className="min-w-0 max-w-3xl">
         {eyebrow ? (
           <p className="mb-2.5 text-[10px] font-extrabold uppercase tracking-[0.2em] text-[#3f725f] sm:text-[11px]">
@@ -32,7 +32,7 @@ export function PageHeader({
       </div>
 
       {action ? (
-        <div className="flex w-full flex-col gap-2 sm:w-auto sm:min-w-max sm:flex-row sm:items-center [&>*]:w-full sm:[&>*]:w-auto">
+        <div className="flex min-w-0 w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center xl:w-auto [&>*]:w-full sm:[&>*]:w-auto [&>*]:max-w-full">
           {action}
         </div>
       ) : null}
