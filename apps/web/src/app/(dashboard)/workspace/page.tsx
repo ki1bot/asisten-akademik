@@ -16,10 +16,13 @@ import {
   type WorkspaceSession,
 } from "@kampushub/contracts/workspace";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import {
-  useEffect,
+  useCallback,
+  useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -32,6 +35,81 @@ const inputClass =
 
 const buttonClass =
   "rounded-xl bg-[#173c34] px-4 py-2 text-sm font-bold text-white disabled:opacity-50";
+
+const queueEvent = "kampushub-sync-queue-change";
+
+function subscribeNetwork(callback: () => void) {
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
+}
+
+function getNetworkSnapshot() {
+  return navigator.onLine;
+}
+
+function getServerNetworkSnapshot() {
+  return true;
+}
+
+function subscribeQueue(callback: () => void) {
+  window.addEventListener(queueEvent, callback);
+  window.addEventListener("storage", callback);
+
+  return () => {
+    window.removeEventListener(queueEvent, callback);
+    window.removeEventListener("storage", callback);
+  };
+}
+
+function getQueueSnapshot(key: string): string {
+  if (typeof window === "undefined") {
+    return "[]";
+  }
+
+  try {
+    return window.sessionStorage.getItem(key) ?? "[]";
+  } catch {
+    return "[]";
+  }
+}
+
+function getServerQueueSnapshot() {
+  return "[]";
+}
+
+function isAssignmentSync(value: unknown): value is AssignmentSync {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const item = value as Record<string, unknown>;
+
+  return (
+    typeof item.id === "string" &&
+    typeof item.updatedAt === "string" &&
+    !Number.isNaN(Date.parse(item.updatedAt)) &&
+    workspaceStatuses.some((status) => status === item.status)
+  );
+}
+
+function parseQueue(value: string): AssignmentSync[] {
+  try {
+    const parsed: unknown = JSON.parse(value);
+
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    return parsed.filter(isAssignmentSync);
+  } catch {
+    return [];
+  }
+}
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -116,6 +194,7 @@ function Choice({
         required={required}
       >
         <option value="">Pilih {label.toLowerCase()}</option>
+
         {options.map((item) => (
           <option key={item.id} value={item.id}>
             {item.name}
@@ -140,10 +219,11 @@ function Form({
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (busy) return;
+    if (busy) {
+      return;
+    }
 
-    const form = event.currentTarget;
-    const data = new FormData(form);
+    const data = new FormData(event.currentTarget);
 
     setBusy(true);
 
@@ -185,6 +265,7 @@ function NoteForm({
       submit={(data) => onSave(field(data, "title"), field(data, "body"))}
     >
       <Field label="Judul" name="title" value={note?.title} required />
+
       <textarea
         className={inputClass}
         name="body"
@@ -203,7 +284,8 @@ async function registerBrowserPush() {
   if (
     !window.isSecureContext ||
     !("serviceWorker" in navigator) ||
-    !("PushManager" in window)
+    !("PushManager" in window) ||
+    !("Notification" in window)
   ) {
     throw new Error("Browser push membutuhkan HTTPS atau localhost");
   }
@@ -252,7 +334,9 @@ async function registerBrowserPush() {
 }
 
 async function disableBrowserPush() {
-  if (!("serviceWorker" in navigator)) return;
+  if (!("serviceWorker" in navigator)) {
+    return;
+  }
 
   const registration = await navigator.serviceWorker.getRegistration();
 
@@ -270,7 +354,9 @@ async function disableBrowserPush() {
 export default function WorkspacePage() {
   const user = useAuthStore((state) => state.user);
 
-  if (!user) return null;
+  if (!user) {
+    return null;
+  }
 
   return <WorkspaceContent key={user.id} initialUser={user} />;
 }
@@ -284,11 +370,27 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
   const [search, setSearch] = useState("");
   const [editingNote, setEditingNote] = useState("");
   const [folderId, setFolderId] = useState("");
-  const [online, setOnline] = useState(true);
-  const [pending, setPending] = useState<AssignmentSync[]>([]);
-  const syncing = useRef(false);
+  const [assignmentBusy, setAssignmentBusy] = useState(false);
+
+  const assignmentLock = useRef(false);
 
   const queueKey = `kampushub-sync-${initialUser.id}`;
+
+  const online = useSyncExternalStore(
+    subscribeNetwork,
+    getNetworkSnapshot,
+    getServerNetworkSnapshot,
+  );
+
+  const readQueue = useCallback(() => getQueueSnapshot(queueKey), [queueKey]);
+
+  const queueSnapshot = useSyncExternalStore(
+    subscribeQueue,
+    readQueue,
+    getServerQueueSnapshot,
+  );
+
+  const pending = useMemo(() => parseQueue(queueSnapshot), [queueSnapshot]);
 
   const workspace = useQuery({
     queryKey: ["workspace", initialUser.id, groupId],
@@ -330,78 +432,45 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
     queryFn: async () =>
       (
         await api.get<WorkspaceSearchResult[]>("/workspace/search", {
-          params: { q: search },
+          params: { q: search.trim() },
         })
       ).data,
     enabled: search.trim().length >= 2,
   });
 
-  useEffect(() => {
-    function updateNetwork() {
-      setOnline(navigator.onLine);
-    }
-
-    updateNetwork();
-
-    try {
-      const stored = sessionStorage.getItem(queueKey);
-
-      if (stored) {
-        setPending(JSON.parse(stored) as AssignmentSync[]);
-      }
-    } catch {
-      sessionStorage.removeItem(queueKey);
-    }
-
-    window.addEventListener("online", updateNetwork);
-    window.addEventListener("offline", updateNetwork);
-
-    return () => {
-      window.removeEventListener("online", updateNetwork);
-      window.removeEventListener("offline", updateNetwork);
-    };
-  }, [queueKey]);
-
-  useEffect(() => {
-    if (!preferences.data) return;
-
-    document.documentElement.dataset.theme = preferences.data.theme;
-
-    return () => {
-      delete document.documentElement.dataset.theme;
-    };
-  }, [preferences.data]);
-
-  useEffect(() => {
-    const unsubscribe = useAuthStore.subscribe((state) => {
-      if (state.user?.id !== initialUser.id) {
-        sessionStorage.removeItem(queueKey);
-      }
-    });
-
-    return unsubscribe;
-  }, [initialUser.id, queueKey]);
+  const data = workspace.data;
+  const currentUser = profile.data;
+  const selectedGroup = data?.groups.find((item) => item.id === groupId);
 
   function saveQueue(items: AssignmentSync[]) {
-    sessionStorage.setItem(queueKey, JSON.stringify(items));
-    setPending(items);
+    if (useAuthStore.getState().user?.id !== initialUser.id) {
+      throw new Error("Sesi pengguna telah berubah");
+    }
+
+    if (items.length === 0) {
+      window.sessionStorage.removeItem(queueKey);
+    } else {
+      window.sessionStorage.setItem(queueKey, JSON.stringify(items));
+    }
+
+    window.dispatchEvent(new Event(queueEvent));
   }
 
   async function reload() {
-    await client.invalidateQueries({
-      queryKey: ["workspace", initialUser.id],
-    });
-
-    await client.invalidateQueries({
-      queryKey: ["workspace-backups", initialUser.id],
-    });
+    await Promise.all([
+      client.invalidateQueries({
+        queryKey: ["workspace", initialUser.id],
+      }),
+      client.invalidateQueries({
+        queryKey: ["workspace-backups", initialUser.id],
+      }),
+    ]);
   }
 
   async function perform(action: WorkspaceAction) {
-    const response = await api.post<{ groupId?: string }>(
-      "/workspace/actions",
-      action,
-    );
+    const response = await api.post<{
+      groupId?: string;
+    }>("/workspace/actions", action);
 
     if (response.data.groupId) {
       setGroupId(response.data.groupId);
@@ -409,6 +478,10 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
 
     if (action.action === "group.leave" || action.action === "group.delete") {
       setGroupId("");
+    }
+
+    if (action.action === "folder.delete" && action.id === folderId) {
+      setFolderId("");
     }
 
     await reload();
@@ -430,8 +503,8 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
     }
   }
 
-  async function upload(data: FormData, kind: string) {
-    const file = data.get("file");
+  async function upload(form: FormData, kind: string) {
+    const file = form.get("file");
 
     if (!(file instanceof File) || file.size === 0) {
       throw new Error("Pilih file terlebih dahulu");
@@ -441,13 +514,13 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
       throw new Error("File maksimal 10 MB");
     }
 
-    data.set("kind", kind);
+    form.set("kind", kind);
 
     if (kind === "group") {
-      data.set("groupId", groupId);
+      form.set("groupId", groupId);
     }
 
-    await api.post("/workspace/files", data, {
+    await api.post("/workspace/files", form, {
       headers: {
         "Content-Type": "multipart/form-data",
       },
@@ -460,30 +533,75 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
   }
 
   async function download(file: WorkspaceFile) {
-    const response = await api.get(`/workspace/files/${file.id}`, {
+    const response = await api.get<Blob>(`/workspace/files/${file.id}`, {
       responseType: "blob",
       timeout: 60000,
     });
 
-    const url = URL.createObjectURL(response.data as Blob);
+    if (!(response.data instanceof Blob)) {
+      throw new Error("Respons file tidak valid");
+    }
+
+    const url = URL.createObjectURL(response.data);
     const anchor = document.createElement("a");
 
     anchor.href = url;
     anchor.download = file.name;
+
+    document.body.appendChild(anchor);
     anchor.click();
+    anchor.remove();
 
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function syncQueue() {
-    if (syncing.current) return;
+  async function withAssignmentLock(operation: () => Promise<void>) {
+    if (assignmentLock.current) {
+      return;
+    }
 
-    syncing.current = true;
+    assignmentLock.current = true;
+    setAssignmentBusy(true);
 
     try {
-      let remaining = [...pending];
+      await operation();
+    } finally {
+      assignmentLock.current = false;
+      setAssignmentBusy(false);
+    }
+  }
 
-      for (const item of pending) {
+  function enqueueAssignment(item: AssignmentSync) {
+    const currentQueue = parseQueue(getQueueSnapshot(queueKey));
+
+    const previous = currentQueue.find((entry) => entry.id === item.id);
+
+    saveQueue([
+      ...currentQueue.filter((entry) => entry.id !== item.id),
+      {
+        ...item,
+        updatedAt: previous?.updatedAt ?? item.updatedAt,
+      },
+    ]);
+
+    toast.success("Perubahan disimpan dalam antrean sinkronisasi");
+  }
+
+  async function syncQueue() {
+    await withAssignmentLock(async () => {
+      if (!navigator.onLine) {
+        throw new Error("Perangkat sedang offline");
+      }
+
+      const items = parseQueue(getQueueSnapshot(queueKey));
+
+      if (items.length === 0) {
+        return;
+      }
+
+      let remaining = [...items];
+
+      for (const item of items) {
         await api.patch("/workspace/sync-assignment", item);
 
         remaining = remaining.filter((entry) => entry.id !== item.id);
@@ -494,21 +612,107 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
       await reload();
 
       toast.success("Sinkronisasi berhasil");
-    } finally {
-      syncing.current = false;
-    }
+    });
   }
 
   async function changeStatus(item: AssignmentSync) {
-    if (!online) {
-      saveQueue([...pending.filter((entry) => entry.id !== item.id), item]);
+    await withAssignmentLock(async () => {
+      const currentQueue = parseQueue(getQueueSnapshot(queueKey));
 
-      toast.success("Perubahan disimpan dalam antrean offline");
+      if (
+        !navigator.onLine ||
+        currentQueue.some((entry) => entry.id === item.id)
+      ) {
+        enqueueAssignment(item);
+        return;
+      }
+
+      try {
+        await api.patch("/workspace/sync-assignment", item);
+      } catch (error) {
+        if (isAxiosError(error) && !error.response) {
+          enqueueAssignment(item);
+          return;
+        }
+
+        throw error;
+      }
+
+      await reload();
+    });
+  }
+
+  async function updatePreferences(changes: Partial<AccountPreferences>) {
+    if (!preferences.data) {
       return;
     }
 
-    await api.patch("/workspace/sync-assignment", item);
-    await reload();
+    await api.patch("/account/preferences", {
+      ...preferences.data,
+      ...changes,
+    });
+
+    await preferences.refetch();
+  }
+
+  async function logoutAll() {
+    if (!window.confirm("Hentikan seluruh sesi?")) {
+      return;
+    }
+
+    await api.post("/auth/logout-all");
+
+    try {
+      window.sessionStorage.removeItem(queueKey);
+    } finally {
+      clearSession();
+      client.clear();
+      window.location.href = "/login";
+    }
+  }
+
+  async function createBackup() {
+    await api.post("/workspace/backups", {}, { timeout: 60000 });
+
+    await backups.refetch();
+
+    toast.success("Backup berhasil dibuat");
+  }
+
+  async function restoreBackup(id: string) {
+    if (
+      !window.confirm(
+        "Restore akan mengganti data akademik pribadi saat ini. Lanjutkan?",
+      )
+    ) {
+      return;
+    }
+
+    await withAssignmentLock(async () => {
+      await api.post(
+        `/workspace/backups/${id}/restore`,
+        { confirm: true },
+        { timeout: 60000 },
+      );
+
+      saveQueue([]);
+
+      await client.invalidateQueries();
+
+      toast.success("Backup berhasil dipulihkan");
+    });
+  }
+
+  async function deleteBackup(id: string) {
+    if (!window.confirm("Hapus backup ini?")) {
+      return;
+    }
+
+    await api.delete(`/workspace/backups/${id}`);
+
+    await backups.refetch();
+
+    toast.success("Backup berhasil dihapus");
   }
 
   function fileList(files: WorkspaceFile[], group = "") {
@@ -521,6 +725,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
           >
             <div className="min-w-0 break-all">
               <p className="font-bold">{file.title ?? file.name}</p>
+
               <p className="text-sm text-app-muted">{file.name}</p>
             </div>
 
@@ -552,14 +757,79 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
     );
   }
 
-  const data = workspace.data;
-  const currentUser = profile.data;
-  const selectedGroup = data?.groups.find((item) => item.id === groupId);
+  function noteList(notes: WorkspaceNote[], group = "") {
+    return notes.map((note) => {
+      const canManage =
+        !group ||
+        note.userId === initialUser.id ||
+        selectedGroup?.role === "OWNER";
+
+      return (
+        <article
+          key={note.id}
+          className="space-y-3 border-t border-app-border pt-4"
+        >
+          {editingNote === note.id && canManage ? (
+            <>
+              <NoteForm
+                note={note}
+                onSave={async (title, body) => {
+                  await perform({
+                    action: "note.update",
+                    id: note.id,
+                    ...(group ? { groupId: group } : {}),
+                    title,
+                    body,
+                  });
+
+                  setEditingNote("");
+                }}
+              />
+
+              <ActionButton onClick={() => setEditingNote("")}>
+                Batal
+              </ActionButton>
+            </>
+          ) : (
+            <>
+              <h3 className="font-bold">{note.title}</h3>
+
+              <p className="whitespace-pre-wrap break-words text-sm">
+                {note.body}
+              </p>
+
+              {canManage && (
+                <div className="flex gap-2">
+                  <ActionButton onClick={() => setEditingNote(note.id)}>
+                    Edit
+                  </ActionButton>
+
+                  <ActionButton
+                    danger
+                    onClick={() =>
+                      remove({
+                        action: "note.delete",
+                        id: note.id,
+                        ...(group ? { groupId: group } : {}),
+                      })
+                    }
+                  >
+                    Hapus
+                  </ActionButton>
+                </div>
+              )}
+            </>
+          )}
+        </article>
+      );
+    });
+  }
 
   return (
     <div className="space-y-6 text-app-text">
       <div>
         <h1 className="text-3xl font-bold">Workspace</h1>
+
         <p className="mt-1 text-sm text-app-muted">
           Kelola akun, materi, catatan, kelompok, dan data akademik.
         </p>
@@ -569,6 +839,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
         <input
           className={inputClass}
           value={search}
+          maxLength={100}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Cari mata kuliah, tugas, ujian atau catatan"
         />
@@ -579,6 +850,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
             className="flex justify-between border-b border-app-border py-2"
           >
             <span>{item.title}</span>
+
             <span className="text-sm text-app-muted">{item.kind}</span>
           </div>
         ))}
@@ -614,26 +886,31 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
             value={currentUser.profile?.name}
             required
           />
+
           <Field
             label="NPM"
             name="studentId"
             value={currentUser.profile?.studentId ?? ""}
           />
+
           <Field
             label="Universitas"
             name="university"
             value={currentUser.profile?.university ?? ""}
           />
+
           <Field
             label="Fakultas"
             name="faculty"
             value={currentUser.profile?.faculty ?? ""}
           />
+
           <Field
             label="Program studi"
             name="major"
             value={currentUser.profile?.major ?? ""}
           />
+
           <Field
             label="Zona waktu"
             name="timezone"
@@ -679,7 +956,12 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                   token: field(form, "token"),
                 });
 
-                await profile.refetch();
+                const response = await profile.refetch();
+
+                if (response.data) {
+                  setUser(response.data);
+                }
+
                 toast.success("Email terverifikasi");
               }}
             >
@@ -696,19 +978,13 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
               <input
                 type="checkbox"
                 checked={preferences.data.emailReminder}
-                onChange={(event) => {
-                  const value = event.target.checked;
-                  const base = preferences.data!;
-
-                  void run(async () => {
-                    await api.patch("/account/preferences", {
-                      ...base,
-                      emailReminder: value,
-                    });
-
-                    await preferences.refetch();
-                  });
-                }}
+                onChange={(event) =>
+                  void run(() =>
+                    updatePreferences({
+                      emailReminder: event.target.checked,
+                    }),
+                  )
+                }
               />
               Pengingat melalui email
             </label>
@@ -720,19 +996,14 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                 value={preferences.data.theme}
                 onChange={(event) => {
                   const theme = event.target.value;
-                  const base = preferences.data!;
 
-                  void run(async () => {
-                    await api.patch("/account/preferences", {
-                      ...base,
-                      theme,
-                    });
-
-                    await preferences.refetch();
-                  });
+                  if (theme === "light" || theme === "dark") {
+                    void run(() => updatePreferences({ theme }));
+                  }
                 }}
               >
                 <option value="light">Terang</option>
+
                 <option value="dark">Gelap</option>
               </select>
             </label>
@@ -744,6 +1015,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
             onClick={() =>
               void run(async () => {
                 await registerBrowserPush();
+
                 toast.success("Browser push diaktifkan");
               })
             }
@@ -755,6 +1027,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
             onClick={() =>
               void run(async () => {
                 await disableBrowserPush();
+
                 toast.success("Browser push dinonaktifkan");
               })
             }
@@ -772,6 +1045,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
           >
             <div>
               <p className="font-bold">{session.deviceName ?? "Perangkat"}</p>
+
               <p className="text-sm text-app-muted">
                 {session.ipAddress ?? "-"} ·{" "}
                 {new Date(session.lastUsedAt).toLocaleString("id-ID")}
@@ -783,6 +1057,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
               onClick={() =>
                 void run(async () => {
                   await api.delete(`/auth/sessions/${session.id}`);
+
                   await sessions.refetch();
                 })
               }
@@ -792,22 +1067,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
           </div>
         ))}
 
-        <ActionButton
-          danger
-          onClick={() =>
-            void run(async () => {
-              if (!window.confirm("Hentikan seluruh sesi?")) return;
-
-              await api.post("/auth/logout-all");
-
-              sessionStorage.removeItem(queueKey);
-              clearSession();
-              client.clear();
-
-              window.location.href = "/login";
-            })
-          }
-        >
+        <ActionButton danger onClick={() => void run(logoutAll)}>
           Keluar dari semua perangkat
         </ActionButton>
       </Section>
@@ -815,7 +1075,9 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
       {workspace.isError && (
         <p className="rounded-xl border border-red-300 p-4 text-red-600">
           {getRequestError(workspace.error)}{" "}
-          <button onClick={() => void workspace.refetch()}>Coba lagi</button>
+          <button type="button" onClick={() => void workspace.refetch()}>
+            Coba lagi
+          </button>
         </p>
       )}
 
@@ -871,12 +1133,14 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                 name="courseId"
                 options={data.courses}
               />
+
               <Choice
                 label="Folder"
                 name="folderId"
                 options={data.folders}
                 required={false}
               />
+
               <Field label="Judul" name="title" required />
 
               <input className={inputClass} type="file" name="file" required />
@@ -902,6 +1166,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                   name: item.title,
                 }))}
               />
+
               <input className={inputClass} type="file" name="file" required />
             </Form>
 
@@ -925,61 +1190,20 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                 name="courseId"
                 options={data.courses}
               />
+
               <Field label="Judul" name="title" required />
+
               <textarea
                 className={inputClass}
                 name="body"
                 placeholder="Isi catatan"
                 rows={4}
+                maxLength={20000}
                 required
               />
             </Form>
 
-            {data.notes.map((note) => (
-              <article
-                key={note.id}
-                className="space-y-3 border-t border-app-border pt-4"
-              >
-                {editingNote === note.id ? (
-                  <NoteForm
-                    note={note}
-                    onSave={async (title, body) => {
-                      await perform({
-                        action: "note.update",
-                        id: note.id,
-                        title,
-                        body,
-                      });
-
-                      setEditingNote("");
-                    }}
-                  />
-                ) : (
-                  <>
-                    <h3 className="font-bold">{note.title}</h3>
-                    <p className="whitespace-pre-wrap break-words text-sm">
-                      {note.body}
-                    </p>
-                    <div className="flex gap-2">
-                      <ActionButton onClick={() => setEditingNote(note.id)}>
-                        Edit
-                      </ActionButton>
-                      <ActionButton
-                        danger
-                        onClick={() =>
-                          remove({
-                            action: "note.delete",
-                            id: note.id,
-                          })
-                        }
-                      >
-                        Hapus
-                      </ActionButton>
-                    </div>
-                  </>
-                )}
-              </article>
-            ))}
+            {noteList(data.notes)}
           </Section>
 
           <Section title="Kelompok belajar">
@@ -1011,7 +1235,10 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
               {data.groups.map((group) => (
                 <ActionButton
                   key={group.id}
-                  onClick={() => setGroupId(group.id)}
+                  onClick={() => {
+                    setGroupId(group.id);
+                    setEditingNote("");
+                  }}
                 >
                   {group.name}
                 </ActionButton>
@@ -1032,7 +1259,10 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                       <ActionButton
                         onClick={() =>
                           void run(() =>
-                            perform({ action: "group.rotate", groupId }),
+                            perform({
+                              action: "group.rotate",
+                              groupId,
+                            }),
                           )
                         }
                       >
@@ -1042,7 +1272,10 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                       <ActionButton
                         danger
                         onClick={() =>
-                          remove({ action: "group.delete", groupId })
+                          remove({
+                            action: "group.delete",
+                            groupId,
+                          })
                         }
                       >
                         Hapus kelompok
@@ -1052,7 +1285,12 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                 ) : (
                   <ActionButton
                     danger
-                    onClick={() => remove({ action: "group.leave", groupId })}
+                    onClick={() =>
+                      remove({
+                        action: "group.leave",
+                        groupId,
+                      })
+                    }
                   >
                     Keluar kelompok
                   </ActionButton>
@@ -1103,6 +1341,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                     }
                   >
                     <Field label="Judul tugas" name="title" required />
+
                     <Choice
                       label="Penanggung jawab"
                       name="assigneeId"
@@ -1111,6 +1350,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                         name: member.name,
                       }))}
                     />
+
                     <input type="date" name="deadline" className={inputClass} />
                   </Form>
                 )}
@@ -1121,11 +1361,13 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                     className="space-y-2 rounded-xl border border-app-border p-3"
                   >
                     <p className="font-bold">{task.title}</p>
+
                     <p className="text-sm">
                       {data.members?.find(
                         (member) => member.userId === task.assigneeId,
                       )?.name ?? "Belum ditugaskan"}
                     </p>
+
                     <select
                       className={inputClass}
                       value={task.status}
@@ -1133,16 +1375,18 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                         selectedGroup.role !== "OWNER" &&
                         task.assigneeId !== initialUser.id
                       }
-                      onChange={(event) =>
+                      onChange={(event) => {
+                        const status = event.target.value;
+
                         void run(() =>
                           perform({
                             action: "task.status",
                             id: task.id,
                             groupId,
-                            status: event.target.value,
+                            status,
                           }),
-                        )
-                      }
+                        );
+                      }}
                     >
                       {groupStatuses.map((status) => (
                         <option key={status} value={status}>
@@ -1174,6 +1418,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                             value={task.assigneeId ?? ""}
                           />
                         </Form>
+
                         <ActionButton
                           danger
                           onClick={() =>
@@ -1195,58 +1440,16 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
 
                 <NoteForm
                   onSave={(title, body) =>
-                    perform({ action: "note.create", groupId, title, body })
+                    perform({
+                      action: "note.create",
+                      groupId,
+                      title,
+                      body,
+                    })
                   }
                 />
 
-                {data.sharedNotes?.map((note) => (
-                  <article
-                    key={note.id}
-                    className="space-y-2 border-b border-app-border pb-3"
-                  >
-                    <h5 className="font-bold">{note.title}</h5>
-
-                    {editingNote === note.id ? (
-                      <NoteForm
-                        note={note}
-                        onSave={async (title, body) => {
-                          await perform({
-                            action: "note.update",
-                            groupId,
-                            id: note.id,
-                            title,
-                            body,
-                          });
-                          setEditingNote("");
-                        }}
-                      />
-                    ) : (
-                      <p className="whitespace-pre-wrap">{note.body}</p>
-                    )}
-
-                    {(note.userId === initialUser.id ||
-                      selectedGroup.role === "OWNER") && (
-                      <div className="flex gap-2">
-                        <ActionButton onClick={() => setEditingNote(note.id)}>
-                          Edit
-                        </ActionButton>
-
-                        <ActionButton
-                          danger
-                          onClick={() =>
-                            remove({
-                              action: "note.delete",
-                              groupId,
-                              id: note.id,
-                            })
-                          }
-                        >
-                          Hapus
-                        </ActionButton>
-                      </div>
-                    )}
-                  </article>
-                ))}
+                {noteList(data.sharedNotes ?? [], groupId)}
 
                 <h4 className="font-bold">Lampiran kelompok</h4>
 
@@ -1291,15 +1494,16 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
                     className="rounded-xl bg-app-surface-muted p-3"
                   >
                     <p className="font-bold">{comment.name}</p>
+
                     <p className="whitespace-pre-wrap">{comment.body}</p>
                   </div>
                 ))}
 
                 <h4 className="font-bold">Aktivitas kelompok</h4>
 
-                {data.activity?.map((item) => (
-                  <p key={item.id} className="text-sm text-app-muted">
-                    {item.name} — {item.action}
+                {data.activity?.map((activity) => (
+                  <p key={activity.id} className="text-sm text-app-muted">
+                    {activity.name} — {activity.action}
                   </p>
                 ))}
               </div>
@@ -1315,22 +1519,26 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
             {data.assignments.map((item) => (
               <div key={item.id} className="grid gap-2 sm:grid-cols-2">
                 <span>{item.title}</span>
+
                 <select
                   className={inputClass}
-                  disabled={syncing.current}
+                  disabled={assignmentBusy}
                   value={
                     pending.find((entry) => entry.id === item.id)?.status ??
                     item.status
                   }
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    const status = event.target
+                      .value as AssignmentSync["status"];
+
                     void run(() =>
                       changeStatus({
                         id: item.id,
                         updatedAt: item.updatedAt,
-                        status: event.target.value as AssignmentSync["status"],
+                        status,
                       }),
-                    )
-                  }
+                    );
+                  }}
                 >
                   {item.status === "OVERDUE" && (
                     <option value="OVERDUE" disabled>
@@ -1349,18 +1557,22 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
 
             <div className="flex flex-wrap gap-2">
               <ActionButton
-                disabled={!online || pending.length === 0}
+                disabled={!online || pending.length === 0 || assignmentBusy}
                 onClick={() => void run(syncQueue)}
               >
-                Sinkronkan perubahan
+                {assignmentBusy ? "Memproses..." : "Sinkronkan perubahan"}
               </ActionButton>
 
               <ActionButton
                 danger
-                disabled={pending.length === 0}
+                disabled={pending.length === 0 || assignmentBusy}
                 onClick={() => {
                   if (window.confirm("Buang semua perubahan tertunda?")) {
-                    saveQueue([]);
+                    void run(async () => {
+                      await withAssignmentLock(async () => {
+                        saveQueue([]);
+                      });
+                    });
                   }
                 }}
               >
@@ -1376,15 +1588,7 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
           Maksimal tiga snapshot pribadi.
         </p>
 
-        <ActionButton
-          onClick={() =>
-            void run(async () => {
-              await api.post("/workspace/backups", {}, { timeout: 60000 });
-              await backups.refetch();
-              toast.success("Backup berhasil dibuat");
-            })
-          }
-        >
+        <ActionButton onClick={() => void run(createBackup)}>
           Buat backup
         </ActionButton>
 
@@ -1397,41 +1601,15 @@ function WorkspaceContent({ initialUser }: { initialUser: User }) {
 
             <div className="flex gap-2">
               <ActionButton
-                onClick={() =>
-                  void run(async () => {
-                    if (
-                      !window.confirm(
-                        "Restore akan mengganti data akademik pribadi saat ini. Lanjutkan?",
-                      )
-                    )
-                      return;
-
-                    await api.post(
-                      `/workspace/backups/${backup.id}/restore`,
-                      { confirm: true },
-                      { timeout: 60000 },
-                    );
-
-                    saveQueue([]);
-                    await client.invalidateQueries();
-
-                    toast.success("Backup berhasil dipulihkan");
-                  })
-                }
+                disabled={assignmentBusy}
+                onClick={() => void run(() => restoreBackup(backup.id))}
               >
                 Restore
               </ActionButton>
 
               <ActionButton
                 danger
-                onClick={() =>
-                  void run(async () => {
-                    if (!window.confirm("Hapus backup ini?")) return;
-
-                    await api.delete(`/workspace/backups/${backup.id}`);
-                    await backups.refetch();
-                  })
-                }
+                onClick={() => void run(() => deleteBackup(backup.id))}
               >
                 Hapus
               </ActionButton>

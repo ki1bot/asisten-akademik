@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { api, getRequestError } from "@/lib/api";
+import { useHydrated } from "@/lib/use-hydrated";
 
 interface ForgotPasswordResponse {
   message: string;
@@ -17,12 +18,18 @@ interface ForgotPasswordResponse {
 
 export default function ForgotPasswordPage() {
   const router = useRouter();
+  const hydrated = useHydrated();
   const [email, setEmail] = useState("");
   const [resetToken, setResetToken] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (!hydrated || submitting) {
+      return;
+    }
+
     setSubmitting(true);
     setResetToken(null);
 
@@ -65,14 +72,16 @@ export default function ForgotPasswordPage() {
         Masukkan email akun untuk membuat permintaan penggantian password.
       </p>
 
-      <form className="mt-8 grid gap-5" onSubmit={handleSubmit}>
-        <Field label="Email">
+      <form className="mt-8 grid gap-5" method="post" onSubmit={handleSubmit}>
+        <Field htmlFor="forgot-email" label="Email">
           <Input
+            id="forgot-email"
             type="email"
             required
             autoComplete="email"
             value={email}
             placeholder="nama@email.com"
+            disabled={!hydrated || submitting}
             onChange={(event) => setEmail(event.target.value)}
           />
         </Field>
@@ -81,7 +90,7 @@ export default function ForgotPasswordPage() {
           type="submit"
           size="lg"
           className="w-full"
-          disabled={submitting}
+          disabled={!hydrated || submitting}
         >
           {submitting ? <LoaderCircle className="animate-spin" /> : null}
           Kirim instruksi
@@ -105,6 +114,7 @@ export default function ForgotPasswordPage() {
           </code>
 
           <Button
+            type="button"
             className="mt-4 w-full"
             variant="secondary"
             onClick={continueReset}

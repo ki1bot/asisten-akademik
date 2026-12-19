@@ -14,10 +14,12 @@ import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { api, getRequestError } from "@/lib/api";
 import { getDeviceName } from "@/lib/device";
+import { useHydrated } from "@/lib/use-hydrated";
 import { useAuthStore } from "@/stores/auth-store";
 
 export default function RegisterPage() {
   const router = useRouter();
+  const hydrated = useHydrated();
   const setSession = useAuthStore((state) => state.setSession);
 
   const form = useForm<RegisterInput>({
@@ -71,7 +73,7 @@ export default function RegisterPage() {
         Setelah mendaftar, buat semester aktif sebelum menambahkan mata kuliah.
       </p>
 
-      <form className="mt-8 grid gap-5" onSubmit={onSubmit}>
+      <form className="mt-8 grid gap-5" method="post" onSubmit={onSubmit}>
         <Field
           htmlFor="register-name"
           label="Nama lengkap"
@@ -81,6 +83,7 @@ export default function RegisterPage() {
             id="register-name"
             autoComplete="name"
             placeholder="Nama mahasiswa"
+            disabled={!hydrated}
             aria-invalid={Boolean(form.formState.errors.name)}
             {...form.register("name")}
           />
@@ -97,6 +100,7 @@ export default function RegisterPage() {
             autoComplete="email"
             inputMode="email"
             placeholder="nama@email.com"
+            disabled={!hydrated}
             aria-invalid={Boolean(form.formState.errors.email)}
             {...form.register("email")}
           />
@@ -112,6 +116,7 @@ export default function RegisterPage() {
             id="register-password"
             autoComplete="new-password"
             placeholder="Huruf besar, kecil, dan angka"
+            disabled={!hydrated}
             aria-invalid={Boolean(form.formState.errors.password)}
             {...form.register("password")}
           />
@@ -121,7 +126,7 @@ export default function RegisterPage() {
           type="submit"
           size="lg"
           className="mt-1 w-full"
-          disabled={form.formState.isSubmitting}
+          disabled={!hydrated || form.formState.isSubmitting}
         >
           {form.formState.isSubmitting ? (
             <LoaderCircle className="animate-spin" />

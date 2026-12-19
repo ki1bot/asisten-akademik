@@ -9,6 +9,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { api, getRequestError } from "@/lib/api";
+import { useHydrated } from "@/lib/use-hydrated";
 
 interface ResetPasswordResponse {
   message: string;
@@ -17,6 +18,7 @@ interface ResetPasswordResponse {
 function ResetPasswordForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const hydrated = useHydrated();
 
   const [token, setToken] = useState(() => searchParams.get("token") ?? "");
   const [password, setPassword] = useState("");
@@ -25,6 +27,10 @@ function ResetPasswordForm() {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (!hydrated || submitting) {
+      return;
+    }
 
     const normalizedToken = token.trim();
 
@@ -92,7 +98,7 @@ function ResetPasswordForm() {
         Masukkan token pemulihan dan password baru untuk akun Anda.
       </p>
 
-      <form className="mt-8 grid gap-5" onSubmit={handleSubmit}>
+      <form className="mt-8 grid gap-5" method="post" onSubmit={handleSubmit}>
         <Field htmlFor="reset-token" label="Token reset">
           <Input
             id="reset-token"
@@ -100,6 +106,7 @@ function ResetPasswordForm() {
             autoComplete="off"
             value={token}
             placeholder="Tempel token reset password"
+            disabled={!hydrated || submitting}
             onChange={(event) => setToken(event.target.value)}
           />
         </Field>
@@ -115,6 +122,7 @@ function ResetPasswordForm() {
             autoComplete="new-password"
             value={password}
             placeholder="Huruf besar, kecil, dan angka"
+            disabled={!hydrated || submitting}
             onChange={(event) => setPassword(event.target.value)}
           />
         </Field>
@@ -126,6 +134,7 @@ function ResetPasswordForm() {
             autoComplete="new-password"
             value={confirmation}
             placeholder="Ulangi password baru"
+            disabled={!hydrated || submitting}
             onChange={(event) => setConfirmation(event.target.value)}
           />
         </Field>
@@ -134,7 +143,7 @@ function ResetPasswordForm() {
           type="submit"
           size="lg"
           className="w-full"
-          disabled={submitting}
+          disabled={!hydrated || submitting}
         >
           {submitting ? <LoaderCircle className="animate-spin" /> : null}
           Perbarui password

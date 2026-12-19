@@ -14,10 +14,12 @@ import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { api, getRequestError } from "@/lib/api";
 import { getDeviceName } from "@/lib/device";
+import { useHydrated } from "@/lib/use-hydrated";
 import { useAuthStore } from "@/stores/auth-store";
 
 export default function LoginPage() {
   const router = useRouter();
+  const hydrated = useHydrated();
   const setSession = useAuthStore((state) => state.setSession);
 
   const form = useForm<LoginInput>({
@@ -70,7 +72,13 @@ export default function LoginPage() {
         Lanjutkan pengelolaan kegiatan akademik Anda dari perangkat ini.
       </p>
 
-      <form className="mt-8 grid gap-5" onSubmit={onSubmit}>
+      <form
+        className="mt-8 grid gap-5"
+        method="post"
+        data-testid="login-form"
+        data-ready={hydrated ? "true" : "false"}
+        onSubmit={onSubmit}
+      >
         <Field
           htmlFor="login-email"
           label="Email"
@@ -82,6 +90,7 @@ export default function LoginPage() {
             autoComplete="email"
             inputMode="email"
             placeholder="nama@email.com"
+            disabled={!hydrated}
             aria-invalid={Boolean(form.formState.errors.email)}
             {...form.register("email")}
           />
@@ -96,6 +105,7 @@ export default function LoginPage() {
             id="login-password"
             autoComplete="current-password"
             placeholder="Minimal 8 karakter"
+            disabled={!hydrated}
             aria-invalid={Boolean(form.formState.errors.password)}
             {...form.register("password")}
           />
@@ -114,7 +124,7 @@ export default function LoginPage() {
           type="submit"
           size="lg"
           className="w-full"
-          disabled={form.formState.isSubmitting}
+          disabled={!hydrated || form.formState.isSubmitting}
         >
           {form.formState.isSubmitting ? (
             <LoaderCircle className="animate-spin" />
