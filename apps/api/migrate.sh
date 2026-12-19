@@ -14,3 +14,5 @@ if [ "$semester_exists" = "f" ]; then
 fi
 
 psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f /migrations/20261220000000_academic_calendar_reminders/migration.sql
+
+psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f /migrations/20261220010000_workspace/migration.sql

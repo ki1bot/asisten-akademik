@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#173c34" />
+    <title>KampusHub Offline</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #f2f5f1;
+        color: #1d2c26;
+        font-family: Arial, sans-serif;
+        padding: 24px;
+      }
+
+      main {
+        width: 100%;
+        max-width: 440px;
+        padding: 32px;
+        border: 1px solid #dce3dc;
+        border-radius: 24px;
+        background: white;
+      }
+
+      h1 {
+        margin-top: 0;
+      }
+
+      p {
+        line-height: 1.6;
+      }
+
+      a {
+        display: inline-block;
+        background: #173c34;
+        color: white;
+        text-decoration: none;
+        padding: 12px 20px;
+        border-radius: 12px;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #14211d;
+          color: #edf5ef;
+        }
+
+        main {
+          background: #20332b;
+          border-color: #385046;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>KampusHub</h1>
+      <p>Perangkat Anda sedang tidak terhubung ke internet.</p>
+      <p>Hubungkan kembali perangkat untuk membuka halaman akademik.</p>
+      <a href="/dashboard">Coba lagi</a>
+    </main>
+  </body>
+</html>

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type registerRequest struct {
@@ -26,12 +28,8 @@ type loginRequest struct {
 func (a *App) register(c *gin.Context) {
 	var req registerRequest
 
-	if err := c.ShouldBindJSON(&req); err != nil {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Payload tidak valid",
-		)
+	if c.ShouldBindJSON(&req) != nil {
+		a.abort(c, 400, "Payload tidak valid")
 		return
 	}
 
@@ -40,65 +38,41 @@ func (a *App) register(c *gin.Context) {
 	req.DeviceName = strings.TrimSpace(req.DeviceName)
 
 	if len(req.Name) < 2 || len(req.Name) > 100 {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Nama harus memiliki 2 sampai 100 karakter",
-		)
+		a.abort(c, 400, "Nama harus memiliki 2 sampai 100 karakter")
 		return
 	}
 
 	if !validEmail(req.Email) {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Format email tidak valid",
-		)
+		a.abort(c, 400, "Format email tidak valid")
 		return
 	}
 
 	if len(req.DeviceName) > 100 {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Nama perangkat maksimal 100 karakter",
-		)
+		a.abort(c, 400, "Nama perangkat maksimal 100 karakter")
 		return
 	}
 
 	if message := validatePassword(req.Password); message != "" {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			message,
-		)
+		a.abort(c, 400, message)
 		return
 	}
 
 	var count int64
 
-	if err := a.DB.
-		Model(&User{}).
-		Where(
-			"email = ?",
-			req.Email,
-		).
-		Count(&count).
-		Error; err != nil {
+	if err := a.DB.Model(&User{}).Where(
+		"email = ?", req.Email,
+	).Count(&count).Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
 	if count > 0 {
-		a.abort(
-			c,
-			http.StatusConflict,
-			"Email sudah terdaftar",
-		)
+		a.abort(c, 409, "Email sudah terdaftar")
 		return
 	}
 
 	passwordHash, err := hashPassword(req.Password)
+
 	if err != nil {
 		a.fail(c, err)
 		return
@@ -118,7 +92,16 @@ func (a *App) register(c *gin.Context) {
 		Timezone: "Asia/Jakarta",
 	}
 
+	mailCfg, err := configuredMail()
+
+	if err != nil ||
+		(mailCfg.Address == "" && a.Config.AppEnv == "production") {
+		a.abort(c, 503, "Layanan email belum dikonfigurasi")
+		return
+	}
+
 	verificationToken, err := randomToken(32)
+
 	if err != nil {
 		a.fail(c, err)
 		return
@@ -128,53 +111,67 @@ func (a *App) register(c *gin.Context) {
 		ID:        uuid.NewString(),
 		UserID:    user.ID,
 		TokenHash: hashToken(verificationToken),
-		ExpiresAt: time.Now().Add(24 * time.Hour),
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 	}
 
 	var accessToken string
 	var refreshToken string
 
-	err = a.DB.Transaction(
-		func(tx *gorm.DB) error {
-			if err := tx.Create(&user).Error; err != nil {
-				return err
-			}
-
-			if err := tx.Create(&profile).Error; err != nil {
-				return err
-			}
-
-			welcome := Notification{
-				ID:     uuid.NewString(),
-				UserID: user.ID,
-				Type:   "SYSTEM",
-				Title:  "Selamat datang di KampusHub",
-				Message: "Akun Anda siap digunakan untuk mengatur " +
-					"aktivitas akademik.",
-			}
-
-			if err := tx.Create(&welcome).Error; err != nil {
-				return err
-			}
-
-			if err := tx.Create(&verification).Error; err != nil {
-				return err
-			}
-
-			var err error
-
-			accessToken, refreshToken, err =
-				a.createSessionAndTokens(
-					tx,
-					user,
-					req.DeviceName,
-					c.ClientIP(),
-					c.GetHeader("User-Agent"),
-				)
-
+	err = a.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&user).Error; err != nil {
 			return err
-		},
-	)
+		}
+
+		if err := tx.Create(&profile).Error; err != nil {
+			return err
+		}
+
+		welcome := Notification{
+			ID:     uuid.NewString(),
+			UserID: user.ID,
+			Type:   "SYSTEM",
+			Title:  "Selamat datang di KampusHub",
+			Message: "Akun Anda siap digunakan untuk mengatur " +
+				"aktivitas akademik.",
+		}
+
+		if err := tx.Create(&welcome).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Create(&verification).Error; err != nil {
+			return err
+		}
+
+		if mailCfg.Address != "" {
+			err := a.enqueueMail(
+				tx,
+				user.ID,
+				"verification:"+verification.ID,
+				"Verifikasi email KampusHub",
+				"Masukkan token berikut pada Pengaturan Akun KampusHub. "+
+					"Berlaku selama 24 jam.\n\n"+verificationToken,
+				verification.ExpiresAt,
+			)
+
+			if err != nil {
+				return err
+			}
+		}
+
+		var err error
+
+		accessToken, refreshToken, err =
+			a.createSessionAndTokens(
+				tx,
+				user,
+				req.DeviceName,
+				c.ClientIP(),
+				c.GetHeader("User-Agent"),
+			)
+
+		return err
+	})
 
 	if err != nil {
 		a.fail(c, err)
@@ -189,25 +186,19 @@ func (a *App) register(c *gin.Context) {
 		"refreshToken": refreshToken,
 	}
 
-	if a.Config.AppEnv != "production" {
+	if mailCfg.Address == "" &&
+		(a.Config.AppEnv == "development" || a.Config.AppEnv == "test") {
 		response["verificationToken"] = verificationToken
 	}
 
-	c.JSON(
-		http.StatusCreated,
-		response,
-	)
+	c.JSON(http.StatusCreated, response)
 }
 
 func (a *App) login(c *gin.Context) {
 	var req loginRequest
 
-	if err := c.ShouldBindJSON(&req); err != nil {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Payload tidak valid",
-		)
+	if c.ShouldBindJSON(&req) != nil {
+		a.abort(c, 400, "Payload tidak valid")
 		return
 	}
 
@@ -217,78 +208,79 @@ func (a *App) login(c *gin.Context) {
 	if !validEmail(req.Email) ||
 		len(req.Password) < 8 ||
 		len(req.Password) > 72 {
-		a.abort(
-			c,
-			http.StatusUnauthorized,
-			"Email atau password salah",
-		)
+		a.abort(c, 401, "Email atau password salah")
 		return
 	}
 
 	if len(req.DeviceName) > 100 {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Nama perangkat maksimal 100 karakter",
-		)
+		a.abort(c, 400, "Nama perangkat maksimal 100 karakter")
 		return
 	}
 
 	var user User
 
-	if err := a.DB.
-		Preload("Profile").
-		Where(
-			"email = ?",
-			req.Email,
-		).
-		First(&user).
-		Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			a.abort(
-				c,
-				http.StatusUnauthorized,
-				"Email atau password salah",
-			)
-			return
-		}
+	err := a.DB.Preload("Profile").Where(
+		"email = ?", req.Email,
+	).First(&user).Error
 
-		a.fail(c, err)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		a.abort(c, 401, "Email atau password salah")
 		return
 	}
-
-	if !verifyPassword(
-		user.PasswordHash,
-		req.Password,
-	) {
-		a.abort(
-			c,
-			http.StatusUnauthorized,
-			"Email atau password salah",
-		)
-		return
-	}
-
-	accessToken, refreshToken, err :=
-		a.createSessionAndTokens(
-			a.DB,
-			user,
-			req.DeviceName,
-			c.ClientIP(),
-			c.GetHeader("User-Agent"),
-		)
 
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusCreated,
-		gin.H{
-			"user":         user,
-			"accessToken":  accessToken,
-			"refreshToken": refreshToken,
-		},
-	)
+	if !verifyPassword(user.PasswordHash, req.Password) {
+		a.abort(c, 401, "Email atau password salah")
+		return
+	}
+
+	invalidLogin := errors.New("invalid login")
+	var accessToken, refreshToken string
+
+	err = a.DB.Transaction(func(tx *gorm.DB) error {
+		var current User
+
+		if err := tx.Clauses(
+			clause.Locking{Strength: "UPDATE"},
+		).Where("id = ?", user.ID).First(&current).Error; err != nil {
+			return err
+		}
+
+		if current.PasswordHash != user.PasswordHash {
+			return invalidLogin
+		}
+
+		var err error
+
+		accessToken, refreshToken, err =
+			a.createSessionAndTokens(
+				tx,
+				current,
+				req.DeviceName,
+				c.ClientIP(),
+				c.GetHeader("User-Agent"),
+			)
+
+		return err
+	})
+
+	if errors.Is(err, invalidLogin) {
+		a.abort(c, 401, "Email atau password salah")
+		return
+	}
+
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"user":         user,
+		"accessToken":  accessToken,
+		"refreshToken": refreshToken,
+	})
 }

@@ -1,0 +1,44 @@
+:root[data-account-theme="dark"],
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --app-background: #14211d;
+  --app-background-soft: #172820;
+  --app-surface: #20332b;
+  --app-surface-muted: #2a4036;
+  --app-primary: #9bd0b7;
+  --app-primary-dark: #c4e5d3;
+  --app-primary-soft: #304a3e;
+  --app-accent: #e5a58d;
+  --app-text: #edf5ef;
+  --app-muted: #b1c2b7;
+  --app-soft: #9aada0;
+  --app-border: #385046;
+  --app-border-strong: #526b5e;
+  --app-danger: #f4a49d;
+  --app-warning: #dbc383;
+  --app-info: #a1cbe3;
+  --app-shadow-soft: 0 8px 30px rgba(0, 0, 0, 0.16);
+  --app-shadow-card: 0 18px 55px rgba(0, 0, 0, 0.2);
+  --app-shadow-elevated: 0 24px 80px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-account-theme="dark"] body,
+:root[data-theme="dark"] body {
+  background: var(--app-background);
+  color: var(--app-text);
+}
+
+:root[data-account-theme="dark"] input,
+:root[data-account-theme="dark"] select,
+:root[data-account-theme="dark"] textarea,
+:root[data-theme="dark"] input,
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea {
+  color-scheme: dark;
+}
+
+:root[data-account-theme="dark"] .app-surface,
+:root[data-theme="dark"] .app-surface {
+  background: var(--app-surface);
+  border-color: var(--app-border);
+}

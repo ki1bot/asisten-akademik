@@ -7,6 +7,28 @@ import { LoadingScreen } from "@/components/loading-screen";
 import { colors, radii, shadows } from "@/constants/app-theme";
 import { useAuthStore } from "@/stores/auth-store";
 
+type IconName = keyof typeof Ionicons.glyphMap;
+
+function TabIcon({
+  focused,
+  size,
+  active,
+  inactive,
+}: {
+  focused: boolean;
+  size: number;
+  active: IconName;
+  inactive: IconName;
+}) {
+  return (
+    <Ionicons
+      name={focused ? active : inactive}
+      size={size}
+      color={focused ? colors.primary : colors.textSoft}
+    />
+  );
+}
+
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -88,10 +110,23 @@ export default function TabLayout() {
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 8,
-                paddingRight: 16,
+                gap: 6,
+                paddingRight: 12,
               }}
             >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Workspace"
+                onPress={() => router.push("/workspace")}
+                style={{ padding: 8 }}
+              >
+                <Ionicons
+                  name="folder-open-outline"
+                  size={23}
+                  color={colors.primary}
+                />
+              </Pressable>
+
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Akademik"
@@ -120,10 +155,11 @@ export default function TabLayout() {
             </View>
           ),
           tabBarIcon: ({ size, focused }) => (
-            <Ionicons
-              name={focused ? "grid" : "grid-outline"}
+            <TabIcon
               size={size}
-              color={focused ? colors.primary : colors.textSoft}
+              focused={focused}
+              active="grid"
+              inactive="grid-outline"
             />
           ),
         }}
@@ -134,10 +170,11 @@ export default function TabLayout() {
         options={{
           title: "Jadwal",
           tabBarIcon: ({ size, focused }) => (
-            <Ionicons
-              name={focused ? "time" : "time-outline"}
+            <TabIcon
               size={size}
-              color={focused ? colors.primary : colors.textSoft}
+              focused={focused}
+              active="time"
+              inactive="time-outline"
             />
           ),
         }}
@@ -148,10 +185,11 @@ export default function TabLayout() {
         options={{
           title: "Tugas",
           tabBarIcon: ({ size, focused }) => (
-            <Ionicons
-              name={focused ? "checkbox" : "checkbox-outline"}
+            <TabIcon
               size={size}
-              color={focused ? colors.primary : colors.textSoft}
+              focused={focused}
+              active="checkbox"
+              inactive="checkbox-outline"
             />
           ),
         }}
@@ -162,10 +200,11 @@ export default function TabLayout() {
         options={{
           title: "Kalender",
           tabBarIcon: ({ size, focused }) => (
-            <Ionicons
-              name={focused ? "calendar" : "calendar-outline"}
+            <TabIcon
               size={size}
-              color={focused ? colors.primary : colors.textSoft}
+              focused={focused}
+              active="calendar"
+              inactive="calendar-outline"
             />
           ),
         }}
@@ -176,10 +215,11 @@ export default function TabLayout() {
         options={{
           title: "Akun",
           tabBarIcon: ({ size, focused }) => (
-            <Ionicons
-              name={focused ? "person" : "person-outline"}
+            <TabIcon
               size={size}
-              color={focused ? colors.primary : colors.textSoft}
+              focused={focused}
+              active="person"
+              inactive="person-outline"
             />
           ),
         }}
@@ -198,6 +238,14 @@ export default function TabLayout() {
         options={{
           href: null,
           title: "Notifikasi",
+        }}
+      />
+
+      <Tabs.Screen
+        name="workspace"
+        options={{
+          href: null,
+          title: "Workspace",
         }}
       />
     </Tabs>

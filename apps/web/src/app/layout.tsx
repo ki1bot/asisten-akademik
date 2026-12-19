@@ -3,6 +3,7 @@ import { DM_Serif_Display, Manrope } from "next/font/google";
 import type { ReactNode } from "react";
 import { Providers } from "@/components/providers";
 import "./globals.css";
+import "./theme.css";
 
 const manrope = Manrope({
   subsets: ["latin"],
@@ -22,6 +23,7 @@ export const metadata: Metadata = {
   },
   description:
     "Platform produktivitas akademik untuk mengelola semester, mata kuliah, jadwal, tugas, ujian, presensi, dan nilai.",
+  manifest: "/manifest.webmanifest",
 };
 
 export default function RootLayout({
