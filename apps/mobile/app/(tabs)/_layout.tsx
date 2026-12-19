@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
-import { Redirect, Tabs } from "expo-router";
-import { useWindowDimensions } from "react-native";
+import { Redirect, Tabs, useRouter } from "expo-router";
+import { Pressable, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getTabBarLayout } from "@/components/screen";
 import { LoadingScreen } from "@/components/loading-screen";
@@ -10,6 +10,7 @@ import { useAuthStore } from "@/stores/auth-store";
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const router = useRouter();
 
   const hydrated = useAuthStore((state) => state.hydrated);
   const accessToken = useAuthStore((state) => state.accessToken);
@@ -74,7 +75,50 @@ export default function TabLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: "Ringkasan",
+          title: "Beranda",
+          headerShown: true,
+          headerTitle: "KampusHub",
+          headerTintColor: colors.primary,
+          headerStyle: {
+            backgroundColor: colors.background,
+          },
+          headerShadowVisible: false,
+          headerRight: () => (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                paddingRight: 16,
+              }}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Akademik"
+                onPress={() => router.push("/academics")}
+                style={{ padding: 8 }}
+              >
+                <Ionicons
+                  name="school-outline"
+                  size={23}
+                  color={colors.primary}
+                />
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Notifikasi"
+                onPress={() => router.push("/notifications")}
+                style={{ padding: 8 }}
+              >
+                <Ionicons
+                  name="notifications-outline"
+                  size={23}
+                  color={colors.primary}
+                />
+              </Pressable>
+            </View>
+          ),
           tabBarIcon: ({ size, focused }) => (
             <Ionicons
               name={focused ? "grid" : "grid-outline"}
@@ -88,10 +132,10 @@ export default function TabLayout() {
       <Tabs.Screen
         name="agenda"
         options={{
-          title: "Agenda",
+          title: "Jadwal",
           tabBarIcon: ({ size, focused }) => (
             <Ionicons
-              name={focused ? "calendar" : "calendar-outline"}
+              name={focused ? "time" : "time-outline"}
               size={size}
               color={focused ? colors.primary : colors.textSoft}
             />
@@ -114,12 +158,12 @@ export default function TabLayout() {
       />
 
       <Tabs.Screen
-        name="academics"
+        name="calendar"
         options={{
-          title: "Akademik",
+          title: "Kalender",
           tabBarIcon: ({ size, focused }) => (
             <Ionicons
-              name={focused ? "school" : "school-outline"}
+              name={focused ? "calendar" : "calendar-outline"}
               size={size}
               color={focused ? colors.primary : colors.textSoft}
             />
@@ -138,6 +182,22 @@ export default function TabLayout() {
               color={focused ? colors.primary : colors.textSoft}
             />
           ),
+        }}
+      />
+
+      <Tabs.Screen
+        name="academics"
+        options={{
+          href: null,
+          title: "Akademik",
+        }}
+      />
+
+      <Tabs.Screen
+        name="notifications"
+        options={{
+          href: null,
+          title: "Notifikasi",
         }}
       />
     </Tabs>

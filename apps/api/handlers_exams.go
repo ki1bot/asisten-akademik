@@ -6,7 +6,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
 type createExamRequest struct {
@@ -36,71 +35,45 @@ type updateExamRequest struct {
 func (a *App) listExams(c *gin.Context) {
 	user := authUser(c)
 
-	query := a.DB.
-		Where(
-			`"Exam"."userId" = ?`,
-			user.UserID,
-		)
+	query := a.DB.Where(`"Exam"."userId" = ?`, user.UserID)
 
 	if value := c.Query("courseId"); value != "" {
 		if !validUUID(value) {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Mata kuliah tidak valid",
-			)
+			a.abort(c, http.StatusBadRequest, "Mata kuliah tidak valid")
 			return
 		}
 
-		query = query.Where(
-			`"Exam"."courseId" = ?`,
-			value,
-		)
+		query = query.Where(`"Exam"."courseId" = ?`, value)
 	}
 
 	if value := c.Query("type"); value != "" {
-		if !contains(
-			[]string{
-				"MIDTERM",
-				"FINAL",
-				"QUIZ",
-				"PRACTICUM",
-				"PRESENTATION",
-				"THESIS_DEFENSE",
-			},
-			value,
-		) {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Jenis ujian tidak valid",
-			)
+		if !contains([]string{
+			"MIDTERM",
+			"FINAL",
+			"QUIZ",
+			"PRACTICUM",
+			"PRESENTATION",
+			"THESIS_DEFENSE",
+		}, value) {
+			a.abort(c, http.StatusBadRequest, "Jenis ujian tidak valid")
 			return
 		}
 
-		query = query.Where(
-			`"Exam".type = ?`,
-			value,
-		)
+		query = query.Where(`"Exam".type = ?`, value)
 	}
 
-	var exams []Exam
+	items := make([]Exam, 0)
 
 	if err := query.
 		Preload("Course.Semester").
-		Order(
-			`"Exam"."examDate" ASC, "Exam"."startTime" ASC`,
-		).
-		Find(&exams).
+		Order(`"Exam"."examDate" ASC, "Exam"."startTime" ASC`).
+		Find(&items).
 		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusOK,
-		exams,
-	)
+	c.JSON(http.StatusOK, items)
 }
 
 func (a *App) getExam(c *gin.Context) {
@@ -109,33 +82,22 @@ func (a *App) getExam(c *gin.Context) {
 	id := c.Param("id")
 
 	if !validUUID(id) {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Ujian tidak valid",
-		)
+		a.abort(c, http.StatusBadRequest, "Ujian tidak valid")
 		return
 	}
 
-	var exam Exam
+	var item Exam
 
 	if err := a.DB.
 		Preload("Course.Semester").
-		Where(
-			`"Exam".id = ? AND "Exam"."userId" = ?`,
-			id,
-			user.UserID,
-		).
-		First(&exam).
+		Where(`id = ? AND "userId" = ?`, id, user.UserID).
+		First(&item).
 		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusOK,
-		exam,
-	)
+	c.JSON(http.StatusOK, item)
 }
 
 func (a *App) createExam(c *gin.Context) {
@@ -144,27 +106,22 @@ func (a *App) createExam(c *gin.Context) {
 	var req createExamRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Payload tidak valid",
-		)
+		a.abort(c, http.StatusBadRequest, "Payload tidak valid")
 		return
 	}
 
-	exam, message, err :=
-		a.validateExamValues(
-			user.UserID,
-			req.CourseID,
-			req.Type,
-			req.Title,
-			req.ExamDate,
-			req.StartTime,
-			req.EndTime,
-			req.Room,
-			req.Topics,
-			req.ReminderAt,
-		)
+	item, message, err := a.validateExamValues(
+		user.UserID,
+		req.CourseID,
+		req.Type,
+		req.Title,
+		req.ExamDate,
+		req.StartTime,
+		req.EndTime,
+		req.Room,
+		req.Topics,
+		req.ReminderAt,
+	)
 
 	if err != nil {
 		a.fail(c, err)
@@ -172,78 +129,28 @@ func (a *App) createExam(c *gin.Context) {
 	}
 
 	if message != "" {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			message,
-		)
+		a.abort(c, http.StatusBadRequest, message)
 		return
 	}
 
-	exam.ID = uuid.NewString()
-	exam.UserID = user.UserID
+	item.ID = uuid.NewString()
+	item.UserID = user.UserID
 
-	err = a.DB.Transaction(
-		func(tx *gorm.DB) error {
-			if err := tx.Create(&exam).Error; err != nil {
-				return err
-			}
-
-			if exam.ReminderAt == nil {
-				return nil
-			}
-
-			var course Course
-
-			if err := tx.
-				Where(
-					"id = ?",
-					exam.CourseID,
-				).
-				First(&course).
-				Error; err != nil {
-				return err
-			}
-
-			notification := Notification{
-				ID:     uuid.NewString(),
-				UserID: user.UserID,
-				Type:   "EXAM",
-				Title: "Pengingat ujian: " +
-					exam.Title,
-				Message: course.Name +
-					" memiliki ujian pada " +
-					exam.ExamDate.
-						UTC().
-						Format(time.RFC3339Nano),
-				ScheduledFor: exam.ReminderAt,
-			}
-
-			return tx.Create(&notification).Error
-		},
-	)
-
-	if err != nil {
+	if err := a.DB.Create(&item).Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
 	if err := a.DB.
 		Preload("Course").
-		Where(
-			"id = ?",
-			exam.ID,
-		).
-		First(&exam).
+		Where("id = ?", item.ID).
+		First(&item).
 		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusCreated,
-		exam,
-	)
+	c.JSON(http.StatusCreated, item)
 }
 
 func (a *App) updateExam(c *gin.Context) {
@@ -252,22 +159,14 @@ func (a *App) updateExam(c *gin.Context) {
 	id := c.Param("id")
 
 	if !validUUID(id) {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Ujian tidak valid",
-		)
+		a.abort(c, http.StatusBadRequest, "Ujian tidak valid")
 		return
 	}
 
 	var existing Exam
 
 	if err := a.DB.
-		Where(
-			"id = ? AND \"userId\" = ?",
-			id,
-			user.UserID,
-		).
+		Where(`id = ? AND "userId" = ?`, id, user.UserID).
 		First(&existing).
 		Error; err != nil {
 		a.fail(c, err)
@@ -277,141 +176,40 @@ func (a *App) updateExam(c *gin.Context) {
 	var req updateExamRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Payload tidak valid",
-		)
+		a.abort(c, http.StatusBadRequest, "Payload tidak valid")
 		return
 	}
 
 	courseID := existing.CourseID
 	examType := existing.Type
 	title := existing.Title
-	examDate := existing.ExamDate.
-		UTC().
-		Format(time.RFC3339Nano)
-	startTime := existing.StartTime
-	endTime := existing.EndTime
-	room := existing.Room
-	topics := existing.Topics
+	examDate := existing.ExamDate.UTC().Format(time.RFC3339Nano)
 
-	var reminderAt *string
-
-	if existing.ReminderAt != nil {
-		value := existing.ReminderAt.
-			UTC().
-			Format(time.RFC3339Nano)
-
-		reminderAt = &value
+	if !a.mergeRequiredStrings(
+		c,
+		requiredStringField{&courseID, req.CourseID, "Mata kuliah"},
+		requiredStringField{&examType, req.Type, "Jenis ujian"},
+		requiredStringField{&title, req.Title, "Judul ujian"},
+		requiredStringField{&examDate, req.ExamDate, "Tanggal ujian"},
+	) {
+		return
 	}
 
-	if req.CourseID.Set {
-		if req.CourseID.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Mata kuliah tidak boleh null",
-			)
-			return
-		}
-
-		courseID = req.CourseID.Value
-	}
-
-	if req.Type.Set {
-		if req.Type.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Jenis ujian tidak boleh null",
-			)
-			return
-		}
-
-		examType = req.Type.Value
-	}
-
-	if req.Title.Set {
-		if req.Title.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Judul ujian tidak boleh null",
-			)
-			return
-		}
-
-		title = req.Title.Value
-	}
-
-	if req.ExamDate.Set {
-		if req.ExamDate.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Tanggal ujian tidak boleh null",
-			)
-			return
-		}
-
-		examDate = req.ExamDate.Value
-	}
-
-	if req.StartTime.Set {
-		if req.StartTime.Null {
-			startTime = nil
-		} else {
-			startTime = &req.StartTime.Value
-		}
-	}
-
-	if req.EndTime.Set {
-		if req.EndTime.Null {
-			endTime = nil
-		} else {
-			endTime = &req.EndTime.Value
-		}
-	}
-
-	if req.Room.Set {
-		if req.Room.Null {
-			room = nil
-		} else {
-			room = &req.Room.Value
-		}
-	}
-
-	if req.Topics.Set {
-		if req.Topics.Null {
-			topics = nil
-		} else {
-			topics = &req.Topics.Value
-		}
-	}
-
-	if req.ReminderAt.Set {
-		if req.ReminderAt.Null {
-			reminderAt = nil
-		} else {
-			reminderAt =
-				&req.ReminderAt.Value
-		}
-	}
-
-	exam, message, err :=
-		a.validateExamValues(
-			user.UserID,
-			courseID,
-			examType,
-			title,
-			examDate,
-			startTime,
-			endTime,
-			room,
-			topics,
-			reminderAt,
-		)
+	item, message, err := a.validateExamValues(
+		user.UserID,
+		courseID,
+		examType,
+		title,
+		examDate,
+		mergeNullableString(existing.StartTime, req.StartTime),
+		mergeNullableString(existing.EndTime, req.EndTime),
+		mergeNullableString(existing.Room, req.Room),
+		mergeNullableString(existing.Topics, req.Topics),
+		mergeNullableString(
+			isoTimePointer(existing.ReminderAt),
+			req.ReminderAt,
+		),
+	)
 
 	if err != nil {
 		a.fail(c, err)
@@ -419,29 +217,23 @@ func (a *App) updateExam(c *gin.Context) {
 	}
 
 	if message != "" {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			message,
-		)
+		a.abort(c, http.StatusBadRequest, message)
 		return
 	}
 
 	if err := a.DB.
 		Model(&existing).
-		Updates(
-			map[string]any{
-				"courseId":   exam.CourseID,
-				"type":       exam.Type,
-				"title":      exam.Title,
-				"examDate":   exam.ExamDate,
-				"startTime":  exam.StartTime,
-				"endTime":    exam.EndTime,
-				"room":       exam.Room,
-				"topics":     exam.Topics,
-				"reminderAt": exam.ReminderAt,
-			},
-		).
+		Updates(map[string]any{
+			"courseId":   item.CourseID,
+			"type":       item.Type,
+			"title":      item.Title,
+			"examDate":   item.ExamDate,
+			"startTime":  item.StartTime,
+			"endTime":    item.EndTime,
+			"room":       item.Room,
+			"topics":     item.Topics,
+			"reminderAt": item.ReminderAt,
+		}).
 		Error; err != nil {
 		a.fail(c, err)
 		return
@@ -449,20 +241,14 @@ func (a *App) updateExam(c *gin.Context) {
 
 	if err := a.DB.
 		Preload("Course").
-		Where(
-			"id = ?",
-			existing.ID,
-		).
+		Where("id = ?", id).
 		First(&existing).
 		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusOK,
-		existing,
-	)
+	c.JSON(http.StatusOK, existing)
 }
 
 func (a *App) deleteExam(c *gin.Context) {

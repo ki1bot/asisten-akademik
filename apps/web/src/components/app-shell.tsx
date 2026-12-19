@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   BookOpen,
@@ -67,6 +67,11 @@ const navigation = [
     icon: ChartNoAxesColumnIncreasing,
   },
   {
+    href: "/calendar",
+    label: "Kalender",
+    icon: CalendarRange,
+  },
+  {
     href: "/notifications",
     label: "Notifikasi",
     icon: Bell,
@@ -79,14 +84,18 @@ function isRouteActive(pathname: string, href: string) {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const queryClient = useQueryClient();
   const router = useRouter();
+
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+
   const user = useAuthStore((state) => state.user);
   const clearSession = useAuthStore((state) => state.clearSession);
 
   const unreadQuery = useQuery({
     queryKey: ["notifications", "unread-count"],
+    refetchInterval: 30_000,
     queryFn: async () => {
       const response = await api.get<{ count: number }>(
         "/notifications/unread-count",
@@ -97,6 +106,19 @@ export function AppShell({ children }: { children: ReactNode }) {
   });
 
   const unreadCount = unreadQuery.data?.count ?? 0;
+
+  useEffect(() => {
+    if (!unreadQuery.isSuccess) return;
+
+    void queryClient.invalidateQueries({
+      queryKey: ["notifications"],
+      exact: true,
+    });
+
+    void queryClient.invalidateQueries({
+      queryKey: ["dashboard"],
+    });
+  }, [queryClient, unreadCount, unreadQuery.isSuccess]);
 
   const currentPage =
     navigation.find((item) => isRouteActive(pathname, item.href))?.label ??
@@ -159,6 +181,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="block truncate text-base font-extrabold tracking-[-0.035em] text-[#203029]">
                   KampusHub
                 </span>
+
                 <span className="block truncate text-[10px] font-bold uppercase tracking-[0.17em] text-[#7a857f]">
                   Asisten akademik
                 </span>
@@ -247,6 +270,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <p className="truncate text-sm font-bold text-[#26352e]">
                   {user?.profile?.name ?? "Mahasiswa"}
                 </p>
+
                 <p className="mt-0.5 truncate text-xs text-[#7c8781]">
                   {user?.email}
                 </p>
@@ -321,6 +345,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <p className="truncate text-sm font-extrabold tracking-[-0.025em] text-[#203029]">
             {currentPage}
           </p>
+
           <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-[#849089]">
             KampusHub
           </p>

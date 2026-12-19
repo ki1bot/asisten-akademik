@@ -6,7 +6,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
 type createAssignmentRequest struct {
@@ -31,6 +30,62 @@ type updateAssignmentRequest struct {
 	ReminderAt    Optional[string] `json:"reminderAt"`
 }
 
+type requiredStringField struct {
+	target *string
+	value  Optional[string]
+	label  string
+}
+
+func (a *App) mergeRequiredStrings(
+	c *gin.Context,
+	fields ...requiredStringField,
+) bool {
+	for _, field := range fields {
+		if !field.value.Set {
+			continue
+		}
+
+		if field.value.Null {
+			a.abort(
+				c,
+				http.StatusBadRequest,
+				field.label+" tidak boleh null",
+			)
+
+			return false
+		}
+
+		*field.target = field.value.Value
+	}
+
+	return true
+}
+
+func mergeNullableString(
+	current *string,
+	next Optional[string],
+) *string {
+	if !next.Set {
+		return current
+	}
+
+	if next.Null {
+		return nil
+	}
+
+	return &next.Value
+}
+
+func isoTimePointer(value *time.Time) *string {
+	if value == nil {
+		return nil
+	}
+
+	raw := value.UTC().Format(time.RFC3339Nano)
+
+	return &raw
+}
+
 func (a *App) listAssignments(c *gin.Context) {
 	user := authUser(c)
 
@@ -39,94 +94,61 @@ func (a *App) listAssignments(c *gin.Context) {
 		return
 	}
 
-	query := a.DB.
-		Where(
-			`"Assignment"."userId" = ?`,
-			user.UserID,
-		)
+	query := a.DB.Where(
+		`"Assignment"."userId" = ?`,
+		user.UserID,
+	)
 
 	if value := c.Query("courseId"); value != "" {
 		if !validUUID(value) {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Mata kuliah tidak valid",
-			)
+			a.abort(c, http.StatusBadRequest, "Mata kuliah tidak valid")
 			return
 		}
 
-		query = query.Where(
-			`"Assignment"."courseId" = ?`,
-			value,
-		)
+		query = query.Where(`"Assignment"."courseId" = ?`, value)
 	}
 
 	if value := c.Query("status"); value != "" {
-		if !contains(
-			[]string{
-				"TODO",
-				"IN_PROGRESS",
-				"SUBMITTED",
-				"COMPLETED",
-				"OVERDUE",
-			},
-			value,
-		) {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Status tugas tidak valid",
-			)
+		if !contains([]string{
+			"TODO",
+			"IN_PROGRESS",
+			"SUBMITTED",
+			"COMPLETED",
+			"OVERDUE",
+		}, value) {
+			a.abort(c, http.StatusBadRequest, "Status tugas tidak valid")
 			return
 		}
 
-		query = query.Where(
-			`"Assignment".status = ?`,
-			value,
-		)
+		query = query.Where(`"Assignment".status = ?`, value)
 	}
 
 	if value := c.Query("priority"); value != "" {
-		if !contains(
-			[]string{
-				"LOW",
-				"MEDIUM",
-				"HIGH",
-				"URGENT",
-			},
-			value,
-		) {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Prioritas tugas tidak valid",
-			)
+		if !contains([]string{
+			"LOW",
+			"MEDIUM",
+			"HIGH",
+			"URGENT",
+		}, value) {
+			a.abort(c, http.StatusBadRequest, "Prioritas tugas tidak valid")
 			return
 		}
 
-		query = query.Where(
-			`"Assignment".priority = ?`,
-			value,
-		)
+		query = query.Where(`"Assignment".priority = ?`, value)
 	}
 
-	var assignments []Assignment
+	items := make([]Assignment, 0)
 
 	if err := query.
 		Preload("Course.Semester").
-		Order(
-			`"Assignment".deadline ASC, "Assignment".priority DESC`,
-		).
-		Find(&assignments).
+		Order(`"Assignment".deadline ASC, "Assignment".priority DESC`).
+		Find(&items).
 		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusOK,
-		assignments,
-	)
+	c.JSON(http.StatusOK, items)
 }
 
 func (a *App) getAssignment(c *gin.Context) {
@@ -140,33 +162,22 @@ func (a *App) getAssignment(c *gin.Context) {
 	id := c.Param("id")
 
 	if !validUUID(id) {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Tugas tidak valid",
-		)
+		a.abort(c, http.StatusBadRequest, "Tugas tidak valid")
 		return
 	}
 
-	var assignment Assignment
+	var item Assignment
 
 	if err := a.DB.
 		Preload("Course.Semester").
-		Where(
-			`"Assignment".id = ? AND "Assignment"."userId" = ?`,
-			id,
-			user.UserID,
-		).
-		First(&assignment).
+		Where(`id = ? AND "userId" = ?`, id, user.UserID).
+		First(&item).
 		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusOK,
-		assignment,
-	)
+	c.JSON(http.StatusOK, item)
 }
 
 func (a *App) createAssignment(c *gin.Context) {
@@ -175,27 +186,22 @@ func (a *App) createAssignment(c *gin.Context) {
 	var req createAssignmentRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Payload tidak valid",
-		)
+		a.abort(c, http.StatusBadRequest, "Payload tidak valid")
 		return
 	}
 
-	assignment, message, err :=
-		a.validateAssignmentValues(
-			user.UserID,
-			req.CourseID,
-			req.Title,
-			req.Description,
-			req.Deadline,
-			req.Priority,
-			req.Status,
-			req.AttachmentURL,
-			req.ReminderAt,
-			nil,
-		)
+	item, message, err := a.validateAssignmentValues(
+		user.UserID,
+		req.CourseID,
+		req.Title,
+		req.Description,
+		req.Deadline,
+		req.Priority,
+		req.Status,
+		req.AttachmentURL,
+		req.ReminderAt,
+		nil,
+	)
 
 	if err != nil {
 		a.fail(c, err)
@@ -203,78 +209,28 @@ func (a *App) createAssignment(c *gin.Context) {
 	}
 
 	if message != "" {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			message,
-		)
+		a.abort(c, http.StatusBadRequest, message)
 		return
 	}
 
-	assignment.ID = uuid.NewString()
-	assignment.UserID = user.UserID
+	item.ID = uuid.NewString()
+	item.UserID = user.UserID
 
-	err = a.DB.Transaction(
-		func(tx *gorm.DB) error {
-			if err := tx.Create(&assignment).Error; err != nil {
-				return err
-			}
-
-			if assignment.ReminderAt == nil {
-				return nil
-			}
-
-			var course Course
-
-			if err := tx.
-				Where(
-					"id = ?",
-					assignment.CourseID,
-				).
-				First(&course).
-				Error; err != nil {
-				return err
-			}
-
-			notification := Notification{
-				ID:     uuid.NewString(),
-				UserID: user.UserID,
-				Type:   "ASSIGNMENT",
-				Title: "Pengingat tugas: " +
-					assignment.Title,
-				Message: course.Name +
-					" memiliki deadline pada " +
-					assignment.Deadline.
-						UTC().
-						Format(time.RFC3339Nano),
-				ScheduledFor: assignment.ReminderAt,
-			}
-
-			return tx.Create(&notification).Error
-		},
-	)
-
-	if err != nil {
+	if err := a.DB.Create(&item).Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
 	if err := a.DB.
 		Preload("Course").
-		Where(
-			"id = ?",
-			assignment.ID,
-		).
-		First(&assignment).
+		Where("id = ?", item.ID).
+		First(&item).
 		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusCreated,
-		assignment,
-	)
+	c.JSON(http.StatusCreated, item)
 }
 
 func (a *App) updateAssignment(c *gin.Context) {
@@ -283,22 +239,14 @@ func (a *App) updateAssignment(c *gin.Context) {
 	id := c.Param("id")
 
 	if !validUUID(id) {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Tugas tidak valid",
-		)
+		a.abort(c, http.StatusBadRequest, "Tugas tidak valid")
 		return
 	}
 
 	var existing Assignment
 
 	if err := a.DB.
-		Where(
-			"id = ? AND \"userId\" = ?",
-			id,
-			user.UserID,
-		).
+		Where(`id = ? AND "userId" = ?`, id, user.UserID).
 		First(&existing).
 		Error; err != nil {
 		a.fail(c, err)
@@ -308,138 +256,42 @@ func (a *App) updateAssignment(c *gin.Context) {
 	var req updateAssignmentRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			"Payload tidak valid",
-		)
+		a.abort(c, http.StatusBadRequest, "Payload tidak valid")
 		return
 	}
 
 	courseID := existing.CourseID
 	title := existing.Title
-	description := existing.Description
-	deadline := existing.Deadline.
-		UTC().
-		Format(time.RFC3339Nano)
+	deadline := existing.Deadline.UTC().Format(time.RFC3339Nano)
 	priority := existing.Priority
 	status := existing.Status
-	attachmentURL := existing.AttachmentURL
 
-	var reminderAt *string
-
-	if existing.ReminderAt != nil {
-		value := existing.ReminderAt.
-			UTC().
-			Format(time.RFC3339Nano)
-
-		reminderAt = &value
+	if !a.mergeRequiredStrings(
+		c,
+		requiredStringField{&courseID, req.CourseID, "Mata kuliah"},
+		requiredStringField{&title, req.Title, "Judul tugas"},
+		requiredStringField{&deadline, req.Deadline, "Deadline"},
+		requiredStringField{&priority, req.Priority, "Prioritas"},
+		requiredStringField{&status, req.Status, "Status"},
+	) {
+		return
 	}
 
-	if req.CourseID.Set {
-		if req.CourseID.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Mata kuliah tidak boleh null",
-			)
-			return
-		}
-
-		courseID = req.CourseID.Value
-	}
-
-	if req.Title.Set {
-		if req.Title.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Judul tugas tidak boleh null",
-			)
-			return
-		}
-
-		title = req.Title.Value
-	}
-
-	if req.Description.Set {
-		if req.Description.Null {
-			description = nil
-		} else {
-			description = &req.Description.Value
-		}
-	}
-
-	if req.Deadline.Set {
-		if req.Deadline.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Deadline tidak boleh null",
-			)
-			return
-		}
-
-		deadline = req.Deadline.Value
-	}
-
-	if req.Priority.Set {
-		if req.Priority.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Prioritas tidak boleh null",
-			)
-			return
-		}
-
-		priority = req.Priority.Value
-	}
-
-	if req.Status.Set {
-		if req.Status.Null {
-			a.abort(
-				c,
-				http.StatusBadRequest,
-				"Status tidak boleh null",
-			)
-			return
-		}
-
-		status = req.Status.Value
-	}
-
-	if req.AttachmentURL.Set {
-		if req.AttachmentURL.Null {
-			attachmentURL = nil
-		} else {
-			attachmentURL =
-				&req.AttachmentURL.Value
-		}
-	}
-
-	if req.ReminderAt.Set {
-		if req.ReminderAt.Null {
-			reminderAt = nil
-		} else {
-			reminderAt =
-				&req.ReminderAt.Value
-		}
-	}
-
-	assignment, message, err :=
-		a.validateAssignmentValues(
-			user.UserID,
-			courseID,
-			title,
-			description,
-			deadline,
-			priority,
-			status,
-			attachmentURL,
-			reminderAt,
-			existing.SubmittedAt,
-		)
+	item, message, err := a.validateAssignmentValues(
+		user.UserID,
+		courseID,
+		title,
+		mergeNullableString(existing.Description, req.Description),
+		deadline,
+		priority,
+		status,
+		mergeNullableString(existing.AttachmentURL, req.AttachmentURL),
+		mergeNullableString(
+			isoTimePointer(existing.ReminderAt),
+			req.ReminderAt,
+		),
+		existing.SubmittedAt,
+	)
 
 	if err != nil {
 		a.fail(c, err)
@@ -447,29 +299,23 @@ func (a *App) updateAssignment(c *gin.Context) {
 	}
 
 	if message != "" {
-		a.abort(
-			c,
-			http.StatusBadRequest,
-			message,
-		)
+		a.abort(c, http.StatusBadRequest, message)
 		return
 	}
 
 	if err := a.DB.
 		Model(&existing).
-		Updates(
-			map[string]any{
-				"courseId":      assignment.CourseID,
-				"title":         assignment.Title,
-				"description":   assignment.Description,
-				"deadline":      assignment.Deadline,
-				"priority":      assignment.Priority,
-				"status":        assignment.Status,
-				"attachmentUrl": assignment.AttachmentURL,
-				"reminderAt":    assignment.ReminderAt,
-				"submittedAt":   assignment.SubmittedAt,
-			},
-		).
+		Updates(map[string]any{
+			"courseId":      item.CourseID,
+			"title":         item.Title,
+			"description":   item.Description,
+			"deadline":      item.Deadline,
+			"priority":      item.Priority,
+			"status":        item.Status,
+			"attachmentUrl": item.AttachmentURL,
+			"reminderAt":    item.ReminderAt,
+			"submittedAt":   item.SubmittedAt,
+		}).
 		Error; err != nil {
 		a.fail(c, err)
 		return
@@ -477,20 +323,14 @@ func (a *App) updateAssignment(c *gin.Context) {
 
 	if err := a.DB.
 		Preload("Course").
-		Where(
-			"id = ?",
-			existing.ID,
-		).
+		Where("id = ?", id).
 		First(&existing).
 		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	c.JSON(
-		http.StatusOK,
-		existing,
-	)
+	c.JSON(http.StatusOK, existing)
 }
 
 func (a *App) deleteAssignment(c *gin.Context) {
