@@ -3,6 +3,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useAuthStore } from "@/stores/auth-store";
+import { removeStoredValue } from "@/lib/storage";
+import { clearWorkspaceLocalReminders } from "@/lib/workspace-notifications";
 
 export function Providers({ children }: { children: ReactNode }) {
   const hydrate = useAuthStore((state) => state.hydrate);
@@ -24,8 +26,26 @@ export function Providers({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    const unsubscribe = useAuthStore.subscribe((state, previous) => {
+      if (state.user?.id === previous.user?.id) {
+        return;
+      }
+
+      queryClient.clear();
+
+      if (previous.user) {
+        void removeStoredValue(`kampushub-sync-${previous.user.id}`).catch(
+          () => undefined,
+        );
+
+        void clearWorkspaceLocalReminders().catch(() => undefined);
+      }
+    });
+
     void hydrate();
-  }, [hydrate]);
+
+    return unsubscribe;
+  }, [hydrate, queryClient]);
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

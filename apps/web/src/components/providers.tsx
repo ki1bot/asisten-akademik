@@ -1,22 +1,55 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+"use client";
+
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
+import type { AccountPreferences } from "@kampushub/contracts/workspace";
 import { useEffect, useState, type ReactNode } from "react";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { Toaster } from "sonner";
+import { api } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth-store";
-import { removeStoredValue } from "@/lib/storage";
-import { clearWorkspaceLocalReminders } from "@/lib/workspace-notifications";
+
+function AccountTheme() {
+  const userId = useAuthStore((state) => state.user?.id);
+  const hydrated = useAuthStore((state) => state.hydrated);
+  const accessToken = useAuthStore((state) => state.accessToken);
+
+  const preferences = useQuery({
+    queryKey: ["workspace-preferences", userId],
+    queryFn: async () => {
+      const response = await api.get<AccountPreferences>(
+        "/account/preferences",
+      );
+
+      return response.data;
+    },
+    enabled: hydrated && Boolean(userId && accessToken),
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.accountTheme =
+      userId && accessToken ? (preferences.data?.theme ?? "light") : "light";
+
+    return () => {
+      delete document.documentElement.dataset.accountTheme;
+    };
+  }, [userId, accessToken, preferences.data?.theme]);
+
+  return null;
+}
 
 export function Providers({ children }: { children: ReactNode }) {
-  const hydrate = useAuthStore((state) => state.hydrate);
-
   const [queryClient] = useState(
     () =>
       new QueryClient({
         defaultOptions: {
           queries: {
             staleTime: 30_000,
-            retry: 1,
+            refetchOnWindowFocus: false,
             refetchOnReconnect: true,
+            retry: 1,
           },
           mutations: {
             retry: 0,
@@ -26,30 +59,41 @@ export function Providers({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    void hydrate();
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
 
     return useAuthStore.subscribe((state, previous) => {
-      if (state.user?.id !== previous.user?.id) {
-        queryClient.clear();
+      if (previous.user?.id === state.user?.id) {
+        return;
+      }
 
-        if (previous.user) {
-          void removeStoredValue(`kampushub-sync-${previous.user.id}`).catch(
-            () => undefined,
-          );
+      queryClient.clear();
 
-          void clearWorkspaceLocalReminders().catch(() => undefined);
+      if (previous.user) {
+        try {
+          sessionStorage.removeItem(`kampushub-sync-${previous.user.id}`);
+        } catch {
+          return;
         }
       }
     });
-  }, [hydrate, queryClient]);
+  }, [queryClient]);
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-      <SafeAreaProvider>
-        <QueryClientProvider client={queryClient}>
-          {children}
-        </QueryClientProvider>
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+    <QueryClientProvider client={queryClient}>
+      <AccountTheme />
+
+      {children}
+
+      <Toaster
+        position="top-right"
+        richColors
+        closeButton
+        toastOptions={{
+          className: "font-sans",
+        }}
+      />
+    </QueryClientProvider>
   );
 }

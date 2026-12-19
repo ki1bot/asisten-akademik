@@ -4,9 +4,11 @@ import type { WorkspaceFile } from "@kampushub/contracts/workspace";
 import { api, apiBaseUrl } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth-store";
 
+const maximumFileSize = 10 * 1024 * 1024;
+
 export async function uploadMobileWorkspaceFile(
   values: Record<string, string>,
-) {
+): Promise<boolean> {
   const result = await DocumentPicker.getDocumentAsync({
     multiple: false,
     copyToCacheDirectory: true,
@@ -18,23 +20,50 @@ export async function uploadMobileWorkspaceFile(
 
   const asset = result.assets[0];
 
-  if (asset.size && asset.size > 10 * 1024 * 1024) {
-    throw new Error("File maksimal 10 MB");
+  if (!asset) {
+    throw new Error("File tidak ditemukan");
+  }
+
+  if (
+    typeof asset.size === "number" &&
+    (asset.size === 0 || asset.size > maximumFileSize)
+  ) {
+    throw new Error("File kosong atau melebihi 10 MB");
   }
 
   const form = new FormData();
 
-  Object.entries(values).forEach(([key, value]) => {
+  for (const [key, value] of Object.entries(values)) {
     form.append(key, value);
-  });
+  }
 
   if (Platform.OS === "web") {
-    const file =
-      asset.file ??
-      (await fetch(asset.uri).then((response) => response.blob()));
+    let file: Blob | undefined = asset.file;
+
+    if (!file) {
+      const response = await fetch(asset.uri);
+
+      if (!response.ok) {
+        throw new Error("File tidak dapat dibaca");
+      }
+
+      file = await response.blob();
+    }
+
+    if (!file) {
+      throw new Error("File tidak tersedia");
+    }
+
+    if (file.size === 0 || file.size > maximumFileSize) {
+      throw new Error("File kosong atau melebihi 10 MB");
+    }
 
     form.append("file", file, asset.name);
   } else {
+    if (!asset.uri) {
+      throw new Error("Lokasi file tidak tersedia");
+    }
+
     form.append("file", {
       uri: asset.uri,
       name: asset.name,
@@ -52,21 +81,32 @@ export async function uploadMobileWorkspaceFile(
   return true;
 }
 
-export async function openMobileWorkspaceFile(file: WorkspaceFile) {
+export async function openMobileWorkspaceFile(
+  file: WorkspaceFile,
+): Promise<void> {
   if (Platform.OS === "web") {
-    const response = await api.get(`/workspace/files/${file.id}`, {
+    const response = await api.get<Blob>(`/workspace/files/${file.id}`, {
       responseType: "blob",
       timeout: 60000,
     });
 
-    const url = URL.createObjectURL(response.data as Blob);
+    if (!(response.data instanceof Blob)) {
+      throw new Error("Respons file tidak valid");
+    }
+
+    const url = URL.createObjectURL(response.data);
     const anchor = document.createElement("a");
 
     anchor.href = url;
     anchor.download = file.name;
-    anchor.click();
 
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
 
     return;
   }
@@ -74,7 +114,9 @@ export async function openMobileWorkspaceFile(file: WorkspaceFile) {
   const FileSystem = await import("expo-file-system/legacy");
   const Sharing = await import("expo-sharing");
 
-  if (!FileSystem.cacheDirectory) {
+  const cacheDirectory = FileSystem.cacheDirectory;
+
+  if (!cacheDirectory) {
     throw new Error("Penyimpanan cache tidak tersedia");
   }
 
@@ -86,9 +128,9 @@ export async function openMobileWorkspaceFile(file: WorkspaceFile) {
     throw new Error("Sesi pengguna tidak tersedia");
   }
 
-  const name = file.name.replace(/[^\w.-]/g, "_");
+  const name = file.name.replace(/[^\w.-]/g, "_") || "document";
 
-  const destination = `${FileSystem.cacheDirectory}${file.id}-${name}`;
+  const destination = `${cacheDirectory}${file.id}-${name}`;
 
   try {
     const result = await FileSystem.downloadAsync(
@@ -105,7 +147,9 @@ export async function openMobileWorkspaceFile(file: WorkspaceFile) {
       throw new Error("File tidak dapat diunduh");
     }
 
-    if (!(await Sharing.isAvailableAsync())) {
+    const sharingAvailable = await Sharing.isAvailableAsync();
+
+    if (!sharingAvailable) {
       throw new Error("Fitur membuka file tidak tersedia");
     }
 

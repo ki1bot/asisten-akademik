@@ -35,7 +35,31 @@ apps/api
 **/.env.*
 
 *.log
+**/*.log
+
 *.dump
+**/*.dump
+
+*.backup
+**/*.backup
+
+*.sql
+**/*.sql
+
+backups
+**/backups
+
+backup
+**/backup
+
+test-results
+**/test-results
+
+playwright-report
+**/playwright-report
+
+blob-report
+**/blob-report
 
 .DS_Store
 Thumbs.db
