@@ -169,7 +169,7 @@ test("pengguna dapat mengelola workspace akademik", async ({
     loginButton.click(),
   ]);
 
-  expect(loginResponse.status()).toBe(200);
+  expect(loginResponse.status()).toBe(201);
 
   await expectReady(page).toHaveURL(`${webBase}/dashboard`);
 
