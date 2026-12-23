@@ -11,108 +11,140 @@ import (
 )
 
 func (a *App) dashboard(c *gin.Context) {
-	user := authUser(c)
+	uid := authUser(c).UserID
 
-	if err := a.updateOverdue(user.UserID); err != nil {
+	if err := a.updateOverdue(uid); err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	location := a.userLocation(user.UserID)
+	loc := a.userLocation(uid)
+	now := time.Now().In(loc)
+	today := calendarDay(now, loc)
+	limit := now.AddDate(0, 0, a.Config.DashboardUpcomingDays)
 
-	dayOfWeek := int(
-		time.Now().
-			In(location).
-			Weekday(),
+	semester, hasSemester, err := a.activeSemester(uid)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+
+	todaySchedules, err := a.dashboardSchedules(
+		uid, semester, hasSemester, today,
+	)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+
+	assignmentQuery := func() *gorm.DB {
+		return a.dashboardCourseQuery(
+			&Assignment{}, "Assignment", uid, semester, hasSemester,
+		)
+	}
+
+	upcoming := make([]Assignment, 0)
+
+	if err := assignmentQuery().
+		Where(
+			`"Assignment".deadline >= ? AND "Assignment".deadline <= ? AND "Assignment".status IN ?`,
+			now.UTC(),
+			limit.UTC(),
+			[]string{"TODO", "IN_PROGRESS"},
+		).
+		Preload("Course").
+		Order(`"Assignment".deadline ASC`).
+		Limit(8).
+		Find(&upcoming).
+		Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+
+	overdue := make([]Assignment, 0)
+
+	if err := assignmentQuery().
+		Where(`"Assignment".status = ?`, "OVERDUE").
+		Preload("Course").
+		Order(`"Assignment".deadline ASC`).
+		Limit(8).
+		Find(&overdue).
+		Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+
+	var overdueCount int64
+
+	if err := assignmentQuery().
+		Where(`"Assignment".status = ?`, "OVERDUE").
+		Count(&overdueCount).
+		Error; err != nil {
+		a.fail(c, err)
+		return
+	}
+
+	exams, err := a.dashboardExams(
+		uid, semester, hasSemester, now, limit, loc,
+	)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+
+	attendanceQuery := a.dashboardCourseQuery(
+		&Attendance{}, "Attendance", uid, semester, hasSemester,
 	)
 
-	if dayOfWeek == 0 {
-		dayOfWeek = 7
-	}
-
-	semester, hasSemester, err :=
-		a.activeSemester(user.UserID)
-
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-
-	todaySchedules, err :=
-		a.dashboardSchedules(
-			user.UserID,
-			dayOfWeek,
-			semester,
-			hasSemester,
+	if hasSemester {
+		attendanceQuery = attendanceQuery.Where(
+			`"Attendance"."meetingDate" >= ? AND "Attendance"."meetingDate" <= ?`,
+			semester.StartDate,
+			semester.EndDate,
 		)
+	}
 
+	attendance, err := attendanceSummaryFromQuery(attendanceQuery)
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	now := time.Now()
-
-	upcomingLimit := now.Add(
-		time.Duration(
-			a.Config.DashboardUpcomingDays,
-		) * 24 * time.Hour,
-	)
-
-	upcomingAssignments, err :=
-		a.dashboardAssignments(
-			user.UserID,
-			semester,
-			hasSemester,
-			now,
-			upcomingLimit,
-			false,
-		)
-
+	gpa, err := a.gpaData(uid, semester.ID)
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	overdueAssignments, err :=
-		a.dashboardAssignments(
-			user.UserID,
-			semester,
-			hasSemester,
-			now,
-			upcomingLimit,
-			true,
-		)
+	var totals struct {
+		Total     int64
+		Completed int64
+	}
 
-	if err != nil {
+	if err := assignmentQuery().
+		Select(
+			`COUNT(*) AS total, COUNT(*) FILTER (WHERE "Assignment".status IN ('SUBMITTED', 'COMPLETED')) AS completed`,
+		).
+		Scan(&totals).
+		Error; err != nil {
 		a.fail(c, err)
 		return
 	}
 
-	upcomingExams, err :=
-		a.dashboardExams(
-			user.UserID,
-			semester,
-			hasSemester,
-			now,
-			upcomingLimit,
-		)
+	percentage := 0.0
 
-	if err != nil {
-		a.fail(c, err)
-		return
+	if totals.Total > 0 {
+		percentage = math.Round(
+			float64(totals.Completed)/
+				float64(totals.Total)*10000,
+		) / 100
 	}
 
-	var notifications []Notification
+	notifications := make([]Notification, 0)
 
 	if err := a.DB.
-		Where(
-			"\"userId\" = ? AND \"readAt\" IS NULL",
-			user.UserID,
-		).
-		Order(
-			"\"createdAt\" DESC",
-		).
+		Where(`"userId" = ? AND "readAt" IS NULL`, uid).
+		Order(`"createdAt" DESC`).
 		Limit(8).
 		Find(&notifications).
 		Error; err != nil {
@@ -120,41 +152,7 @@ func (a *App) dashboard(c *gin.Context) {
 		return
 	}
 
-	attendance, err :=
-		a.dashboardAttendance(
-			user.UserID,
-			semester,
-			hasSemester,
-		)
-
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-
-	semesterID := ""
-
-	if hasSemester {
-		semesterID = semester.ID
-	}
-
-	gpa, err := a.gpaData(
-		user.UserID,
-		semesterID,
-	)
-
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-
-	productivity, err :=
-		a.dashboardProductivity(
-			user.UserID,
-			semester,
-			hasSemester,
-		)
-
+	groupActivity, err := a.dashboardGroupActivity(c, uid)
 	if err != nil {
 		a.fail(c, err)
 		return
@@ -168,8 +166,8 @@ func (a *App) dashboard(c *gin.Context) {
 		if err := a.DB.
 			Model(&Course{}).
 			Where(
-				"\"userId\" = ? AND \"semesterId\" = ?",
-				user.UserID,
+				`"userId" = ? AND "semesterId" = ?`,
+				uid,
 				semester.ID,
 			).
 			Count(&courseCount).
@@ -185,317 +183,189 @@ func (a *App) dashboard(c *gin.Context) {
 		activeSemester = semester
 	}
 
-	c.JSON(
-		http.StatusOK,
-		gin.H{
-			"activeSemester":      activeSemester,
-			"todaySchedules":      todaySchedules,
-			"upcomingAssignments": upcomingAssignments,
-			"overdueAssignments":  overdueAssignments,
-			"upcomingExams":       upcomingExams,
-			"attendance":          attendance,
-			"gpa":                 gpa,
-			"notifications":       notifications,
-			"productivity":        productivity,
+	c.Header("Cache-Control", "private, no-store")
+
+	c.JSON(http.StatusOK, gin.H{
+		"activeSemester":      activeSemester,
+		"todaySchedules":      todaySchedules,
+		"upcomingAssignments": upcoming,
+		"overdueAssignments":  overdue,
+		"overdueCount":        overdueCount,
+		"upcomingExams":       exams,
+		"attendance":          attendance,
+		"gpa":                 gpa,
+		"notifications":       notifications,
+		"groupActivity":       groupActivity,
+		"upcomingDays":        a.Config.DashboardUpcomingDays,
+		"timezone":            loc.String(),
+		"productivity": gin.H{
+			"totalAssignments":     totals.Total,
+			"completedAssignments": totals.Completed,
+			"completionPercentage": percentage,
 		},
-	)
+	})
 }
 
-func (a *App) userLocation(
-	userID string,
-) *time.Location {
+func (a *App) userLocation(userID string) *time.Location {
 	var profile Profile
 
 	_ = a.DB.
-		Where(
-			"\"userId\" = ?",
-			userID,
-		).
+		Where(`"userId" = ?`, userID).
 		First(&profile).
 		Error
 
-	location, err := time.LoadLocation(
-		profile.Timezone,
-	)
-
-	if err == nil {
-		return location
+	if profile.Timezone != "" {
+		if loc, err := time.LoadLocation(profile.Timezone); err == nil {
+			return loc
+		}
 	}
 
-	location, err = time.LoadLocation(
-		"Asia/Jakarta",
-	)
-
-	if err == nil {
-		return location
+	if loc, err := time.LoadLocation("Asia/Jakarta"); err == nil {
+		return loc
 	}
 
-	return time.FixedZone(
-		"Asia/Jakarta",
-		7*60*60,
-	)
+	return time.FixedZone("Asia/Jakarta", 7*60*60)
 }
 
-func (a *App) activeSemester(
-	userID string,
-) (Semester, bool, error) {
+func (a *App) activeSemester(userID string) (Semester, bool, error) {
 	var semester Semester
 
 	err := a.DB.
-		Where(
-			"\"userId\" = ? AND \"isActive\" = true",
-			userID,
-		).
-		Order(
-			"\"startDate\" DESC",
-		).
+		Where(`"userId" = ? AND "isActive" = true`, userID).
+		Order(`"startDate" DESC`).
 		First(&semester).
 		Error
 
-	if err == nil {
-		return semester, true, nil
-	}
-
-	if errors.Is(
-		err,
-		gorm.ErrRecordNotFound,
-	) {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Semester{}, false, nil
 	}
 
-	return Semester{}, false, err
+	return semester, err == nil, err
+}
+
+func (a *App) dashboardCourseQuery(
+	model any,
+	table string,
+	uid string,
+	semester Semester,
+	hasSemester bool,
+) *gorm.DB {
+	query := a.DB.
+		Model(model).
+		Joins(
+			`JOIN "Course" ON "Course".id = "`+table+`"."courseId"`,
+		).
+		Where(
+			`"`+table+`"."userId" = ? AND "Course"."userId" = ?`,
+			uid,
+			uid,
+		)
+
+	if !hasSemester {
+		return query.Where("1 = 0")
+	}
+
+	return query.Where(`"Course"."semesterId" = ?`, semester.ID)
 }
 
 func (a *App) dashboardSchedules(
-	userID string,
-	dayOfWeek int,
+	uid string,
 	semester Semester,
 	hasSemester bool,
+	today time.Time,
 ) ([]Schedule, error) {
-	query := a.DB.
-		Model(&Schedule{}).
-		Where(
-			`"Schedule"."userId" = ? AND "Schedule"."dayOfWeek" = ?`,
-			userID,
-			dayOfWeek,
-		)
+	items := make([]Schedule, 0)
 
-	if hasSemester {
-		query = query.
-			Joins(
-				`JOIN "Course" ON "Course".id = "Schedule"."courseId"`,
-			).
-			Where(
-				`"Course"."semesterId" = ?`,
-				semester.ID,
-			)
+	if !hasSemester ||
+		today.Before(calendarDay(semester.StartDate, today.Location())) ||
+		today.After(calendarDay(semester.EndDate, today.Location())) {
+		return items, nil
 	}
 
-	var schedules []Schedule
-
-	err := query.
+	err := a.dashboardCourseQuery(
+		&Schedule{}, "Schedule", uid, semester, hasSemester,
+	).
+		Where(`"Schedule"."dayOfWeek" = ?`, calendarWeekday(today)).
 		Preload("Course").
-		Order(
-			`"Schedule"."startTime" ASC`,
-		).
-		Find(&schedules).
+		Order(`"Schedule"."startTime" ASC`).
+		Find(&items).
 		Error
 
-	return schedules, err
-}
-
-func (a *App) dashboardAssignments(
-	userID string,
-	semester Semester,
-	hasSemester bool,
-	now time.Time,
-	upcomingLimit time.Time,
-	overdue bool,
-) ([]Assignment, error) {
-	query := a.DB.
-		Model(&Assignment{}).
-		Where(
-			`"Assignment"."userId" = ?`,
-			userID,
-		)
-
-	if hasSemester {
-		query = query.
-			Joins(
-				`JOIN "Course" ON "Course".id = "Assignment"."courseId"`,
-			).
-			Where(
-				`"Course"."semesterId" = ?`,
-				semester.ID,
-			)
-	}
-
-	if overdue {
-		query = query.Where(
-			`"Assignment".status = ?`,
-			"OVERDUE",
-		)
-	} else {
-		query = query.Where(
-			`"Assignment".deadline >= ? AND "Assignment".deadline <= ? AND "Assignment".status IN ?`,
-			now,
-			upcomingLimit,
-			[]string{
-				"TODO",
-				"IN_PROGRESS",
-			},
-		)
-	}
-
-	var assignments []Assignment
-
-	err := query.
-		Preload("Course").
-		Order(
-			`"Assignment".deadline ASC`,
-		).
-		Limit(8).
-		Find(&assignments).
-		Error
-
-	return assignments, err
+	return items, err
 }
 
 func (a *App) dashboardExams(
-	userID string,
+	uid string,
 	semester Semester,
 	hasSemester bool,
 	now time.Time,
-	upcomingLimit time.Time,
+	limit time.Time,
+	loc *time.Location,
 ) ([]Exam, error) {
-	query := a.DB.
-		Model(&Exam{}).
+	items := make([]Exam, 0)
+
+	from := calendarDay(now, loc)
+	to := calendarDay(limit, loc).AddDate(0, 0, 1)
+
+	err := a.dashboardCourseQuery(
+		&Exam{}, "Exam", uid, semester, hasSemester,
+	).
 		Where(
-			`"Exam"."userId" = ? AND "Exam"."examDate" >= ? AND "Exam"."examDate" <= ?`,
-			userID,
-			now,
-			upcomingLimit,
-		)
-
-	if hasSemester {
-		query = query.
-			Joins(
-				`JOIN "Course" ON "Course".id = "Exam"."courseId"`,
-			).
-			Where(
-				`"Course"."semesterId" = ?`,
-				semester.ID,
-			)
-	}
-
-	var exams []Exam
-
-	err := query.
-		Preload("Course").
-		Order(
-			`"Exam"."examDate" ASC, "Exam"."startTime" ASC`,
+			`"Exam"."examDate" >= ? AND "Exam"."examDate" < ?`,
+			from.UTC(),
+			to.UTC(),
 		).
-		Limit(8).
-		Find(&exams).
+		Preload("Course").
+		Order(`"Exam"."examDate" ASC, "Exam"."startTime" ASC NULLS FIRST`).
+		Find(&items).
 		Error
 
-	return exams, err
-}
-
-func (a *App) dashboardAttendance(
-	userID string,
-	semester Semester,
-	hasSemester bool,
-) (gin.H, error) {
-	query := a.DB.
-		Model(&Attendance{}).
-		Where(
-			`"Attendance"."userId" = ?`,
-			userID,
-		)
-
-	if hasSemester {
-		query = query.Where(
-			`"Attendance"."meetingDate" >= ? AND "Attendance"."meetingDate" <= ?`,
-			semester.StartDate,
-			semester.EndDate,
-		)
-	}
-
-	return attendanceSummaryFromQuery(query)
-}
-
-func (a *App) dashboardProductivity(
-	userID string,
-	semester Semester,
-	hasSemester bool,
-) (gin.H, error) {
-	totalQuery := a.DB.
-		Model(&Assignment{}).
-		Where(
-			`"Assignment"."userId" = ?`,
-			userID,
-		)
-
-	completedQuery := a.DB.
-		Model(&Assignment{}).
-		Where(
-			`"Assignment"."userId" = ? AND "Assignment".status IN ?`,
-			userID,
-			[]string{
-				"SUBMITTED",
-				"COMPLETED",
-			},
-		)
-
-	if hasSemester {
-		totalQuery = totalQuery.
-			Joins(
-				`JOIN "Course" ON "Course".id = "Assignment"."courseId"`,
-			).
-			Where(
-				`"Course"."semesterId" = ?`,
-				semester.ID,
-			)
-
-		completedQuery = completedQuery.
-			Joins(
-				`JOIN "Course" ON "Course".id = "Assignment"."courseId"`,
-			).
-			Where(
-				`"Course"."semesterId" = ?`,
-				semester.ID,
-			)
-	}
-
-	var totalAssignments int64
-	var completedAssignments int64
-
-	if err := totalQuery.
-		Count(&totalAssignments).
-		Error; err != nil {
+	if err != nil {
 		return nil, err
 	}
 
-	if err := completedQuery.
-		Count(&completedAssignments).
-		Error; err != nil {
-		return nil, err
+	result := make([]Exam, 0, 8)
+
+	for _, exam := range items {
+		event, ok := examCalendarEvent(exam, loc)
+
+		if !ok || event.StartAt.After(limit) {
+			continue
+		}
+
+		if event.EndAt != nil && !event.EndAt.After(now) ||
+			event.EndAt == nil && event.StartAt.Before(now) {
+			continue
+		}
+
+		result = append(result, exam)
+
+		if len(result) == 8 {
+			break
+		}
 	}
 
-	completionPercentage := 0.0
+	return result, nil
+}
 
-	if totalAssignments > 0 {
-		completionPercentage = math.Round(
-			float64(completedAssignments)/
-				float64(totalAssignments)*
-				10000,
-		) / 100
-	}
-
-	return gin.H{
-		"totalAssignments":     totalAssignments,
-		"completedAssignments": completedAssignments,
-		"completionPercentage": completionPercentage,
-	}, nil
+func (a *App) dashboardGroupActivity(
+	c *gin.Context,
+	uid string,
+) (any, error) {
+	return workspaceRows(
+		a.DB.WithContext(c.Request.Context()),
+		`
+		SELECT l.id, l."groupId", g.name AS "groupName", l.action,
+			COALESCE(p.name, 'Pengguna') AS name,
+			l."createdAt" AT TIME ZONE 'UTC' AS "createdAt"
+		FROM "ActivityLog" l
+		JOIN "Group" g ON g.id = l."groupId"
+		JOIN "GroupMember" m
+			ON m."groupId" = g.id AND m."userId" = ?
+		LEFT JOIN "Profile" p ON p."userId" = l."userId"
+		ORDER BY l."createdAt" DESC, l.id DESC
+		LIMIT 8
+		`,
+		uid,
+	)
 }
